@@ -152,6 +152,41 @@
 }
 .toggle.on .toggle-knob { transform: translateX(18px); }
 
+/* —— Panel title rename —— */
+.title-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  background: transparent;
+  color: inherit;
+  padding: 0.1rem 0.35rem;
+  margin: -0.1rem -0.35rem;
+  border-radius: 8px;
+  text-align: left;
+  font-weight: 400;
+  transition: background-color 0.2s ease;
+}
+.title-edit-btn:hover { background: #f4f6f9; }
+.title-edit-btn h2 { margin: 0; }
+.title-edit-btn .edit-hint {
+  font-size: 0.72rem;
+  color: var(--accent-deep);
+  opacity: 0;
+  transform: translateX(-4px);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  flex-shrink: 0;
+}
+.title-edit-btn:hover .edit-hint { opacity: 1; transform: translateX(0); }
+.title-edit input {
+  font-size: 1.2rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  padding: 0.2rem 0.45rem;
+  margin: 0;
+  width: 100%;
+  max-width: 16rem;
+}
+
 /* —— Inline edit —— */
 .inline-value {
   display: inline-flex;

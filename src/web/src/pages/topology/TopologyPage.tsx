@@ -25,7 +25,7 @@ export function TopologyPage() {
   const svgRef = useRef<SVGSVGElement>(null);
   useCameraGestures(svgRef);
   const chrome = useRef<ReactElement | null>(null);
-  const freezeChrome = !!state.draggingId || isCameraAnimating();
+  const freezeChrome = !!state.draggingId || !!state.draggingZone || isCameraAnimating();
   if (!freezeChrome || !chrome.current) {
     chrome.current = (
       <>
@@ -42,7 +42,7 @@ export function TopologyPage() {
 
   const conflicts = ResolveIpConflicts(m);
   const edges = BuildEdgeGraph(m, placed, conflicts, state.stacks, {
-    fast: !!state.draggingId || isTweening(),
+    fast: !!state.draggingId || !!state.draggingZone || isTweening(),
   });
   const vb = camToAttr(state.camera);
 
@@ -50,7 +50,9 @@ export function TopologyPage() {
     "stage",
     state.selectedId ? "has-selection" : "",
     state.drawerOpen ? "drawer-open" : "",
-    state.busy || state.draggingId || isCameraAnimating() || isTweening() ? "is-moving" : "",
+    state.busy || state.draggingId || state.draggingZone || isCameraAnimating() || isTweening()
+      ? "is-moving"
+      : "",
   ]
     .filter(Boolean)
     .join(" ");

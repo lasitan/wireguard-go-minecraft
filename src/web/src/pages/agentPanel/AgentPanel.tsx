@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Node } from "../../core/models";
 import { goHome } from "../../app/FocusNav";
+import { patchNode } from "../../app/NodeActions";
 import { shortName } from "../../utils/shortName";
 import { ForwardsTab } from "./ForwardsTab";
 import { OverviewTab } from "./OverviewTab";
@@ -82,7 +83,7 @@ export function AgentPanel({ node, conflict }: { node: Node; conflict: boolean }
             {node.role}
             {node.disabled ? " · 已停用" : conflict ? " · 冲突" : ""}
           </div>
-          <h2>{node.name || shortName(node)}</h2>
+          <EditableTitle node={node} onError={report} />
           <span className={`link-badge link-${link}`}>
             <span className="link-dot" />
             {LINK_LABEL[link]}
@@ -126,5 +127,69 @@ export function AgentPanel({ node, conflict }: { node: Node; conflict: boolean }
         )}
       </div>
     </div>
+  );
+}
+
+/** Click the panel title to rename the node. */
+function EditableTitle({ node, onError }: { node: Node; onError: (msg: string) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(node.name || "");
+  const [busy, setBusy] = useState(false);
+  const title = node.name || shortName(node);
+
+  useEffect(() => {
+    setEditing(false);
+    setDraft(node.name || "");
+  }, [node.id, node.name]);
+
+  const cancel = () => {
+    setEditing(false);
+    setDraft(node.name || "");
+  };
+
+  const save = () => {
+    const next = draft.trim();
+    if (next.length > 64) {
+      onError("名称最长 64 字符");
+      return;
+    }
+    if (next === (node.name || "").trim()) {
+      setEditing(false);
+      return;
+    }
+    setBusy(true);
+    void patchNode(node.id, { name: next })
+      .then(() => setEditing(false))
+      .catch((e: Error) => onError(e.message))
+      .finally(() => setBusy(false));
+  };
+
+  if (editing) {
+    return (
+      <div className="title-edit">
+        <input
+          autoFocus
+          value={draft}
+          disabled={busy}
+          placeholder="节点名称"
+          aria-label="节点名称"
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") save();
+            if (e.key === "Escape") cancel();
+          }}
+          onBlur={() => {
+            if (!busy) save();
+          }}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <button type="button" className="title-edit-btn" onClick={() => setEditing(true)} title="点击重命名">
+      <h2>{title}</h2>
+      <span className="edit-hint">重命名</span>
+    </button>
   );
 }

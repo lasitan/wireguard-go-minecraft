@@ -76,7 +76,7 @@ function onPushedMesh(mesh: Mesh) {
     pendingTimer = null;
     const m = pendingMesh;
     if (!m || !state.token) return;
-    if (state.busy || state.draggingId || isCameraAnimating()) {
+    if (state.busy || state.draggingId || state.draggingZone || isCameraAnimating()) {
       pendingTimer = window.setTimeout(attempt, PUSH_RETRY_MS);
       return;
     }

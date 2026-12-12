@@ -59,7 +59,7 @@ export function useCameraGestures(svgRef: RefObject<SVGSVGElement | null>) {
     const onPointerDown = (e: PointerEvent) => {
       if (e.button !== 0) return;
       const t = e.target as Element | null;
-      if (t?.closest?.(".node-wrap, .hub, .settings-drawer, .edge-legend")) return;
+      if (t?.closest?.(".node-wrap, .hub, .subnet-zone, .settings-drawer, .edge-legend")) return;
       stopCameraTween();
       svg.setPointerCapture(e.pointerId);
       svg.classList.add("is-panning");

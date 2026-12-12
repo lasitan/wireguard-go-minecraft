@@ -24,6 +24,8 @@ export type AppState = {
   stacks: MagnetStacks;
   /** Card currently under the pointer drag (moved past the click threshold). */
   draggingId: string | null;
+  /** VPN prefix of the subnet zone being dragged (moves all root members). */
+  draggingZone: string | null;
   /** Mother card the dragged card would snap to on release. */
   magnetTarget: string | null;
   /** Card the dragged card would join side by side (cluster) on release. */
@@ -54,6 +56,7 @@ export const state: AppState = {
   displayPos: {},
   stacks: { parentOf: new Map(), childrenOf: new Map() },
   draggingId: null,
+  draggingZone: null,
   magnetTarget: null,
   clusterTarget: null,
   upgrades: {},

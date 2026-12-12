@@ -5,6 +5,7 @@ import { CLUSTER_PITCH, clusterRowShift, motherAnchor, slotPos, stackChildren } 
 import { buildMagnetStacks, isMother } from "./MagnetStacks";
 import { schedulePersistNodePositions } from "./NodePositionStore";
 import { forgetTween, tweenPos } from "./PositionTween";
+import { vpnPrefixFromAddress } from "./SubnetGroups";
 
 /** Default ring layout for a node index. */
 export function defaultNodePos(index: number, total: number): { x: number; y: number } {
@@ -95,9 +96,12 @@ export function syncPlacedNodes(mesh: Mesh): PlacedNode[] {
   });
 
   const dragging = state.draggingId;
+  const zoneDrag = state.draggingZone;
   alignClusterRows(nodes, dragging);
   const byId = new Map(nodes.map((nd) => [nd.id, nd]));
   const rowShift = clusterRowShifts(nodes, dragging);
+  const inZoneDrag = (id: string) =>
+    !!zoneDrag && vpnPrefixFromAddress(byId.get(id)?.address || "") === zoneDrag;
   const anchorOf = (id: string) => {
     const p = state.nodePositions[id];
     const c = byId.get(id)?.cluster;
@@ -117,7 +121,8 @@ export function syncPlacedNodes(mesh: Mesh): PlacedNode[] {
     } else if (node.id !== dragging) {
       target = anchorOf(node.id);
     }
-    const pos = tweenPos(node.id, target, state.displayPos[node.id], node.id === dragging);
+    const instant = node.id === dragging || inZoneDrag(node.id);
+    const pos = tweenPos(node.id, target, state.displayPos[node.id], instant);
     state.displayPos[node.id] = pos;
     return { node, x: pos.x, y: pos.y };
   });

@@ -37,6 +37,8 @@ export function nodeVpnPrefix(nodeId: string, mesh: Mesh): string | null {
 
 export type SubnetZone = {
   prefix: string;
+  /** All node ids that belong to this VPN prefix. */
+  nodeIds: string[];
   minX: number;
   minY: number;
   maxX: number;
@@ -88,6 +90,7 @@ export function subnetZones(mesh: Mesh, placed: PlacedNode[]): SubnetZone[] | nu
     }
     zones.push({
       prefix,
+      nodeIds: nodes.map((p) => p.node.id),
       minX: minX - ZONE_PAD,
       minY: minY - ZONE_PAD,
       maxX: maxX + ZONE_PAD,
@@ -95,6 +98,14 @@ export function subnetZones(mesh: Mesh, placed: PlacedNode[]): SubnetZone[] | nu
     });
   }
   return zones;
+}
+
+/**
+ * Free cards + mothers in a zone (attached children follow their mother via
+ * slot layout, so they must not get an independent position delta).
+ */
+export function zoneRootIds(zone: SubnetZone): string[] {
+  return zone.nodeIds.filter((id) => !state.stacks.parentOf.has(id));
 }
 
 export function zoneAt(x: number, y: number, zones: SubnetZone[]): SubnetZone | null {

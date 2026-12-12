@@ -70,6 +70,15 @@ export function OverviewTab({
           />
         </div>
       </div>
+      <InlineField
+        label="名称"
+        value={node.name || ""}
+        display={<b>{node.name || "未命名"}</b>}
+        placeholder="节点名称"
+        busy={busy}
+        validate={(draft) => (draft.trim().length > 64 ? "名称最长 64 字符" : "")}
+        onSave={(draft) => run(() => patchNode(node.id, { name: draft }))}
+      />
       <AddressEditor node={node} busy={busy} run={run} />
       <InlineField
         label="监听端口"
