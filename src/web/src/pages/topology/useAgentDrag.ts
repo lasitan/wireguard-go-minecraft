@@ -54,6 +54,9 @@ export function useAgentDrag() {
 
   function onPointerDown(e: ReactPointerEvent<SVGGElement>, id: string, x: number, y: number) {
     if (e.button !== 0) return;
+    const t = e.target as Element | null;
+    // Inline rename on the card title owns the pointer while editing.
+    if (t?.closest?.(".node-name-input")) return;
     e.stopPropagation();
     e.preventDefault();
     if (drag.current) return;

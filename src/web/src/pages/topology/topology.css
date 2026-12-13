@@ -61,11 +61,15 @@
 .subnet-zones {
   pointer-events: auto;
 }
+.subnet-zone {
+  pointer-events: auto;
+}
 .subnet-zone rect {
   fill: rgba(99, 102, 241, 0.06);
   stroke: rgba(99, 102, 241, 0.22);
   stroke-width: 1.5;
   stroke-dasharray: 6 5;
+  pointer-events: all;
 }
 .subnet-zone.is-dragging {
   cursor: grabbing;
@@ -311,6 +315,21 @@
   box-shadow: 0 0 0 3px rgba(18, 183, 106, 0.18);
 }
 .node-name { font-size: 0.82rem; font-weight: 650; line-height: 1.2; }
+.node-name-input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 2px;
+  font-size: 0.82rem;
+  font-weight: 650;
+  line-height: 1.2;
+  color: var(--text);
+  background: #fff;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  outline: none;
+}
 .node-ip { font-size: 0.72rem; color: var(--muted); margin-top: 0.15rem; }
 
 .stage.has-selection .node-wrap:not(.is-selected),

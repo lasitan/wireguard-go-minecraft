@@ -2,7 +2,7 @@ import { useState } from "react";
 import "./edgeLegend.css";
 
 export function EdgeLegend() {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   return (
     <aside className={`edge-legend${open ? " is-open" : ""}`} aria-label="线段图例">
       <button

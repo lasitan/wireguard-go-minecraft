@@ -1,5 +1,7 @@
-import type { IpConflictMap, PlacedNode } from "../../core/models";
-import { state } from "../../core/state";
+import { useEffect, useState } from "react";
+import type { IpConflictMap, Node, PlacedNode } from "../../core/models";
+import { patchNode } from "../../app/NodeActions";
+import { notify, state } from "../../core/state";
 import { hostOf } from "../../utils/hostOf";
 import { isOnline } from "../../utils/isOnline";
 import { shortName } from "../../utils/shortName";
@@ -84,7 +86,7 @@ export function AgentNodes({
                 ) : null}
                 <span className="dot" />
                 <div className="node-text">
-                  <div className="node-name">{shortName(p.node)}</div>
+                  <NodeNameEditor node={p.node} />
                   <div className="node-ip">
                     {hostOf(p.node.address)}
                     {disabled ? (
@@ -100,5 +102,64 @@ export function AgentNodes({
         );
       })}
     </>
+  );
+}
+
+/** Double-click the card title to rename; drag still owns single-click / move. */
+function NodeNameEditor({ node }: { node: Node }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(node.name || "");
+
+  useEffect(() => {
+    setEditing(false);
+    setDraft(node.name || "");
+  }, [node.id, node.name]);
+
+  const commit = () => {
+    const next = draft.trim().slice(0, 64);
+    setEditing(false);
+    if (next === (node.name || "").trim()) return;
+    void patchNode(node.id, { name: next }).catch((e: Error) => {
+      state.err = e.message;
+      notify();
+    });
+  };
+
+  if (editing) {
+    return (
+      <input
+        className="node-name-input"
+        autoFocus
+        value={draft}
+        maxLength={64}
+        aria-label="节点名称"
+        onPointerDown={(e) => e.stopPropagation()}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === "Enter") commit();
+          if (e.key === "Escape") {
+            setDraft(node.name || "");
+            setEditing(false);
+          }
+        }}
+        onBlur={commit}
+      />
+    );
+  }
+
+  return (
+    <div
+      className="node-name"
+      title="双击重命名"
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        setDraft(node.name || "");
+        setEditing(true);
+      }}
+    >
+      {shortName(node)}
+    </div>
   );
 }

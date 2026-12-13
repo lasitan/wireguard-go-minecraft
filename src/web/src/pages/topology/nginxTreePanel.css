@@ -1,0 +1,130 @@
+.nginx-panel {
+  position: absolute;
+  right: 14px;
+  bottom: 88px;
+  z-index: 6;
+  width: min(320px, calc(100vw - 28px));
+  max-height: min(520px, calc(100vh - 110px));
+  display: flex;
+  flex-direction: column;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  border-radius: 18px;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.7) inset,
+    0 18px 40px rgba(27, 36, 48, 0.14);
+  backdrop-filter: blur(22px) saturate(1.45);
+  -webkit-backdrop-filter: blur(22px) saturate(1.45);
+  overflow: hidden;
+  pointer-events: auto;
+}
+.nginx-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1rem 1rem 0.75rem;
+  border-bottom: 1px solid rgba(226, 232, 240, 0.7);
+  flex-shrink: 0;
+}
+.nginx-panel-kicker {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin-bottom: 0.15rem;
+}
+.nginx-panel-head h2 {
+  margin: 0;
+  font-size: 1.1rem;
+  letter-spacing: -0.02em;
+}
+.nginx-panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0.55rem 0.45rem 0.7rem;
+}
+.nginx-tree {
+  font-size: 0.82rem;
+}
+.nginx-branch {
+  position: relative;
+}
+.nginx-children {
+  position: relative;
+  margin-left: 0.85rem;
+  padding-left: 0.55rem;
+  border-left: 1px solid rgba(148, 163, 184, 0.45);
+}
+.nginx-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  width: 100%;
+  margin: 1px 0;
+  padding: 0.28rem 0.45rem 0.28rem calc(0.35rem + var(--depth) * 0px);
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: var(--text);
+  text-align: left;
+  font-weight: 500;
+  cursor: pointer;
+}
+.nginx-row:hover {
+  background: rgba(243, 128, 32, 0.08);
+}
+.nginx-row.is-selected {
+  background: rgba(243, 128, 32, 0.14);
+  color: var(--accent-deep);
+}
+.nginx-twist {
+  width: 0.85rem;
+  flex: 0 0 auto;
+  font-size: 0.65rem;
+  color: var(--muted);
+  text-align: center;
+}
+.nginx-glyph {
+  width: 1rem;
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 0.78rem;
+  text-align: center;
+}
+.nginx-row.kind-root .nginx-glyph { color: var(--accent-deep); }
+.nginx-row.kind-location .nginx-label { font-weight: 450; color: var(--muted); }
+.nginx-row.kind-location.is-selected .nginx-label { color: var(--accent-deep); }
+.nginx-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nginx-panel-foot {
+  display: flex;
+  gap: 0.45rem;
+  padding: 0.7rem 0.85rem 0.85rem;
+  border-top: 1px solid rgba(226, 232, 240, 0.7);
+  flex-shrink: 0;
+}
+.nginx-apply,
+.nginx-reload {
+  flex: 1;
+  padding: 0.55rem 0.7rem;
+  border-radius: 10px;
+  font-weight: 650;
+  font-size: 0.82rem;
+}
+.nginx-apply {
+  background: var(--accent);
+  color: #fff;
+  border: 0;
+}
+.nginx-apply:hover { background: var(--accent-deep); }
+.nginx-reload {
+  background: rgba(255, 255, 255, 0.7);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+.nginx-reload:hover { background: #fff; }

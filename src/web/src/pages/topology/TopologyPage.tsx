@@ -8,6 +8,7 @@ import { isTweening } from "../../topology/PositionTween";
 import { ResolveIpConflicts } from "../../topology/ResolveIpConflicts";
 import { syncPlacedNodes } from "../../topology/SyncPlacedNodes";
 import { AgentNodes } from "./AgentNodes";
+import { BottomDock } from "./BottomDock";
 import { EdgeLegend } from "./EdgeLegend";
 import { HubNode } from "./HubNode";
 import { MagnetGhost } from "./MagnetGhost";
@@ -32,6 +33,7 @@ export function TopologyPage() {
         <EdgeLegend />
         <UpdatePill />
         <SettingsDrawer />
+        <BottomDock />
       </>
     );
   }
