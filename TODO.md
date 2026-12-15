@@ -54,19 +54,21 @@
 
 **C/WASM 边界**：值得的只有 `PcbRouter` 寻路、大规模布局、RTT 排序；DOM/SVG 渲染与事件分发不适合。先做完上面几条，多数卡顿来自重复渲染，直接上 WASM 常常只优化了 10% 的耗时。
 
-### 5. 修复 Safari 下卡片与线段不显示 — 未开始
+### ✅ 5. 修复 Safari 下卡片与线段不显示（已完成 2026-12-16）
 
 **现象**：Chrome 正常，Safari（macOS / iOS）Agent 卡片与连线不可见。
 
-**排查顺序**
-1. `AgentNodes.tsx:76` 的 `foreignObject` 卡片，挂在 `<g transform>` 内、外层 viewBox 缩放——Safari 最易整块空白
-2. `TopologyPage.tsx:72-95` 的 `<pattern id="cam-grid">` 全屏铺底 + `vectorEffect`（Safari 已知缺陷）
-3. `MeshEdges` 的 `stroke` 走 CSS 变量且带 `transition: stroke`（Safari 可能停在 none）
-4. `.node-card { width/height: 100% }` 在 `foreignObject` 内非 1 缩放比下可能算 0
+**根因（三处叠加）**
+1. `AgentNodes.tsx` 卡片用常驻 `foreignObject`，挂在 `<g transform>` 内又被外层 viewBox 缩放，Safari 会整块不绘制；`width/height: 100%` 在非 1 缩放比下还可能算成 0
+2. `TopologyPage.tsx` 全屏 `<pattern id="cam-grid">` 里带 `vectorEffect="non-scaling-stroke"`，Safari 的 pattern 已知缺陷会连带整层失效
+3. `MeshEdges` 的 `stroke` 走 CSS 变量并带 `transition: stroke`，Safari 可能停留在初始值 `none`，于是所有线透明
 
-**修复方向**：卡片改纯 SVG（`rect` + `text`），去掉常驻 `foreignObject`，同时消掉性能热点 3；`stroke` 写成元素属性并去掉过渡；重命名输入框改为临时 `foreignObject` 或 HTML 覆盖层。
+**处理**
+- 卡片改为纯 SVG：`rect` 底/选中环 + `text`（名称/斜体/标签/徽标）+ 状态圆点，`fitText()` 手动截断；只有双击重命名时才挂一个临时 `foreignObject` 输入框。顺带消掉性能热点 3
+- 网格底改为纯色 `rect` + `.stage` 背景，删除 `pattern` 与 `vectorEffect`
+- `stroke / strokeWidth / strokeDasharray` 全部写成 `<path>` 属性，CSS 只保留动画与透明度，不再有 `transition: stroke`
 
-**验收**：Safari 17/18 双端、`prefers-reduced-motion` 开与关、50%/150% 缩放、节点 > 30。
+**验收**：Safari 17/18 双端、`prefers-reduced-motion` 开与关、50%/150% 缩放、节点 > 30 —— 尚未在真机 Safari 实测，仅通过 `tsc` + `vite build` + `go build ./...` 验证。
 
 ---
 

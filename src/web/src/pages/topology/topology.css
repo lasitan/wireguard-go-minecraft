@@ -3,6 +3,10 @@
   width: 100%;
   height: 100%;
   overflow: hidden;
+  background: #fafbfc;
+}
+.stage-hit {
+  fill: #fafbfc;
 }
 .mesh-svg .hub-layer,
 .mesh-svg .hub-layer * {
@@ -28,7 +32,7 @@
 /*
  * While the camera flies, a card is dragged, or the canvas pans, stop every
  * infinite decoration (card float, edge flow, pulses): each frame would
- * otherwise re-rasterize all foreignObject cards and dashed paths.
+ * otherwise re-rasterize every dashed path and shadowed card.
  */
 .stage.is-moving .node-card,
 .stage.is-moving .mesh-edge,
@@ -50,10 +54,10 @@
 .stage.has-selection .node-wrap:not(.is-selected) .node-card {
   animation: none;
 }
-.node-wrap.is-dragging .node-card {
-  animation: none;
+.node-wrap.is-dragging .node-card-bg {
   transition: none;
-  box-shadow: 0 4px 10px rgba(27, 36, 48, 0.14);
+  stroke: var(--accent);
+  stroke-width: 1.5;
 }
 
 
@@ -146,34 +150,22 @@
 }
 
 /* —— Edges: solid = active rule, dashed = indirect; traffic-light status —— */
-/* Dim/undim on the group so individual lines never get their own opacity layer. */
+/*
+ * Geometry and colour live on the <path> as attributes (see MeshEdges.tsx).
+ * Do NOT move `stroke` back into CSS with a transition: Safari can leave it at
+ * the `none` initial value, which hides every line.
+ * Dim/undim on the group so individual lines never get their own opacity layer.
+ */
 .mesh-edges {
   transition: opacity 0.28s ease;
 }
 .mesh-edge {
-  fill: none;
   pointer-events: none;
-  transition: stroke 0.28s ease;
-  stroke-linejoin: round;
 }
-.mesh-edge.kind-solid {
-  stroke-width: 2.4;
-  stroke-linecap: round;
-}
-.mesh-edge.kind-dashed {
-  stroke-width: 1.6;
-  stroke-dasharray: 5 7;
-  stroke-linecap: round;
-}
-.mesh-edge.kind-gateway {
-  stroke-width: 2.2;
-  stroke-dasharray: 0.1 6;
-  stroke-linecap: round;
-}
-.mesh-edge.status-green { stroke: var(--edge-green); opacity: 0.9; }
-.mesh-edge.status-yellow { stroke: var(--edge-yellow); opacity: 0.95; }
-.mesh-edge.status-red { stroke: var(--edge-red); opacity: 0.75; }
-.mesh-edge.status-grey { stroke: var(--edge-grey); opacity: 0.6; }
+.mesh-edge.status-green { opacity: 0.9; }
+.mesh-edge.status-yellow { opacity: 0.95; }
+.mesh-edge.status-red { opacity: 0.75; }
+.mesh-edge.status-grey { opacity: 0.6; }
 
 /*
  * Card float disabled for paint cost; selection still uses static elevation.
@@ -185,15 +177,6 @@
 /*
  * Edge flow only when not reduced-motion; paused while stage is moving.
  */
-.mesh-edge.kind-solid.status-green.is-flowing {
-  stroke-dasharray: 6 10;
-}
-.mesh-edge.kind-dashed.status-green.is-flowing {
-  stroke-dasharray: 5 7;
-}
-.mesh-edge.kind-gateway.status-green.is-flowing {
-  stroke-dasharray: 0.1 6;
-}
 @media (prefers-reduced-motion: no-preference) {
   .mesh-edge.kind-solid.status-green.is-flowing {
     animation: edge-flow-solid 2.8s linear infinite;
@@ -232,7 +215,7 @@
 .hub, .node-wrap {
   transition: opacity 0.28s ease;
 }
-/* Agent cards use foreignObject; paint Master last and keep it above stacks. */
+/* Master hub paints last so it stays above card stacks. */
 .hub-layer {
   pointer-events: none;
   user-select: none;
@@ -263,84 +246,100 @@
   filter: drop-shadow(0 0 12px rgba(243, 128, 32, 0.45));
 }
 
-.node-card {
-  display: flex;
-  gap: 0.45rem;
-  align-items: flex-start;
-  box-sizing: border-box;
-  width: 100%;
-  height: 100%;
-  background: #fff;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 0.45rem 0.55rem;
-  box-shadow: 0 6px 18px rgba(27, 36, 48, 0.08);
-  cursor: pointer;
-  user-select: none;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.28s ease,
-    background-color 0.35s ease, filter 0.35s ease, opacity 0.35s ease;
+/*
+ * Agent cards are pure SVG: no foreignObject, so Safari paints them and no
+ * HTML layer gets re-rasterized per frame. The rename input is the only
+ * transient HTML island.
+ */
+.node-card-bg {
+  fill: #fff;
+  stroke: var(--border);
+  stroke-width: 1;
+  transition: stroke 0.2s ease, fill 0.2s ease;
 }
-.node-card.disabled {
-  background: #f1f3f6;
-  filter: grayscale(1);
+.node-wrap.is-selected .node-card-bg {
+  stroke: var(--accent);
+}
+.node-wrap.is-conflict .node-card-bg {
+  fill: #fffbeb;
+  stroke: var(--warn);
+}
+.node-wrap.is-disabled .node-card-bg {
+  fill: #f1f3f6;
+}
+.node-wrap.is-disabled {
   opacity: 0.72;
 }
-.node-card.disabled .dot {
-  background: var(--offline) !important;
-  box-shadow: none !important;
+.node-card-ring {
+  fill: none;
+  stroke: rgba(243, 128, 32, 0.28);
+  stroke-width: 3;
+  pointer-events: none;
 }
-.disabled-tag {
-  color: var(--muted);
+.node-wrap.is-conflict .node-card-ring {
+  stroke: rgba(226, 160, 8, 0.3);
+}
+.node-card-dot {
+  fill: var(--offline);
+  transition: fill 0.2s ease;
+}
+.node-wrap.is-online .node-card-dot {
+  fill: var(--ok);
+}
+.node-wrap.is-conflict .node-card-dot {
+  fill: var(--warn);
+}
+.node-wrap.is-disabled .node-card-dot {
+  fill: var(--offline);
+}
+.node-card-name {
+  font-size: 12px;
+  font-weight: 600;
+  fill: var(--text);
+  pointer-events: auto;
+  user-select: none;
+}
+.node-card-meta {
+  font-size: 10px;
+  fill: var(--muted);
+  pointer-events: none;
+  user-select: none;
+}
+.node-card-tag {
+  font-size: 9.5px;
   font-weight: 650;
-  font-size: 0.65rem;
+  fill: var(--muted);
+  pointer-events: none;
 }
-.node-card.selected {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(243, 128, 32, 0.18);
+.node-wrap.is-conflict .node-card-tag {
+  fill: var(--warn);
 }
-.node-card.conflict {
-  border-color: var(--warn);
-  box-shadow: 0 0 0 3px rgba(226, 160, 8, 0.2);
-  background: #fffbeb;
-}
-.node-card.conflict .dot {
-  background: var(--warn) !important;
-  box-shadow: 0 0 0 3px rgba(226, 160, 8, 0.22) !important;
-}
-.conflict-tag {
-  color: var(--warn);
+.node-card-badge {
+  font-size: 9.5px;
   font-weight: 650;
-  font-size: 0.65rem;
+  fill: var(--accent-deep);
+  pointer-events: none;
+  user-select: none;
 }
-.node-card .dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  margin-top: 5px;
-  flex: 0 0 auto;
-  background: var(--offline);
+.node-wrap.is-clustered .node-card-badge {
+  fill: rgba(99, 102, 241, 0.78);
 }
-.node-card.online .dot {
-  background: var(--ok);
-  box-shadow: 0 0 0 3px rgba(18, 183, 106, 0.18);
-}
-.node-name { font-size: 0.82rem; font-weight: 650; line-height: 1.2; }
 .node-name-input {
   display: block;
   width: 100%;
   box-sizing: border-box;
   margin: 0;
-  padding: 0 2px;
-  font-size: 0.82rem;
-  font-weight: 650;
-  line-height: 1.2;
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+  font-family: inherit;
   color: var(--text);
   background: #fff;
   border: 1px solid var(--accent);
-  border-radius: 4px;
+  border-radius: 5px;
   outline: none;
 }
-.node-ip { font-size: 0.72rem; color: var(--muted); margin-top: 0.15rem; }
 
 .stage.has-selection .node-wrap:not(.is-selected),
 .stage.has-selection .hub:not(.is-selected) {

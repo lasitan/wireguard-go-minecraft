@@ -69,29 +69,14 @@ export function TopologyPage() {
         role="img"
         aria-label="mesh"
       >
-        <defs>
-          <pattern
-            id="cam-grid"
-            width={10}
-            height={10}
-            patternUnits="userSpaceOnUse"
-          >
-            <path
-              d="M 10 0 L 0 0 0 10"
-              fill="none"
-              stroke="rgba(27, 36, 48, 0.08)"
-              strokeWidth={1}
-              vectorEffect="non-scaling-stroke"
-            />
-          </pattern>
-        </defs>
+        {/* Plain fill, no <pattern>: Safari's pattern + vector-effect path can
+            fail to paint and take the whole layer down with it. */}
         <rect
           className="stage-hit"
           x={VIEW.cx - VIEW.w * 2}
           y={VIEW.cy - VIEW.h * 2}
           width={VIEW.w * 4}
           height={VIEW.h * 4}
-          fill="url(#cam-grid)"
         />
         <MeshEdges edges={edges} />
         <SubnetZones mesh={m} placed={placed} />
