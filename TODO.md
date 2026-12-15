@@ -39,7 +39,9 @@
 - 已接入：`topology/NodePositionStore.ts`、`topology/SubnetLabelStore.ts`、`pages/topology/SettingsDrawer.tsx`、`topology/ZoneLayoutStore.ts`
 - 限制：指纹可伪造、会漂移；跨设备恢复仍需 `(账号, 指纹)` 双键
 
-### 4. 界面卡顿（性能）— 未开始
+### 4. 界面卡顿（性能）— 方案已写，待实现
+
+> 函数级实现说明见 `docs/ui-performance.md`（度量基准、P-01…P-13 逐项改造、路由重写、C/WASM 边界、里程碑 M1–M5、验收与陷阱）。以下为摘要。
 
 **热点**（1-3 改完后依然成立）
 1. `pages/topology/TopologyPage.tsx:41-49` 每次 `notify()` 全量重跑 `syncPlacedNodes` / `ResolveIpConflicts` / `BuildEdgeGraph` / `subnetZones`，并重建整棵 SVG
