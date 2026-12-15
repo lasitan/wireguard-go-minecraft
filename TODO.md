@@ -1,1 +1,76 @@
-*将所有test归到文件夹内*
+# TODO
+
+## 历史
+
+- [x] 将所有 test 归到文件夹内（已完成：`src/test/**` 已镜像 `src` 包结构）
+
+---
+
+## 设计规范（已完成 2026-12-16）
+
+界面改造的强制标准：**完全参考 Apple macOS 设计语言**。
+
+- 规范正文：`docs/ui-design.md`（栅格、字体、颜色材质、圆角阴影、动效、窗口式交互、Safari 渲染约束、提交前自查清单）
+- Cursor 规则：`.cursor/rules/ui-design.mdc`（`src/web/src/**` 生效，写 UI 代码前必读）
+- 要点：4pt 栅格；正文 13/400/18、标题 13/590/18、辅助 11；圆角 6/10/12；双层阴影；直接操作 0ms 跟手；只有标题栏可拖、边框 8px / 角 14px 缩放；`backdrop-filter` 不压实时层；常驻内容禁用 `foreignObject`；SVG 表现属性不加 `transition`。
+
+---
+
+## UI 待办（作用域 `src/web/src`）
+
+### ✅ 1. 网络组改用「标题栏」拖动（已完成 2026-12-16）
+
+- `pages/topology/SubnetZones.tsx` 重写：`<g class="subnet-zone">` 不再接 pointer，改由 `.subnet-zone-bar`（28px 标题栏，SVG `text` 标题 + 右对齐 prefix）承载拖动；区域主体 `pointer-events: none`，拖空白仍是平移画布
+- `pages/topology/useSubnetZoneDrag.ts`：整组节点同 delta 的逻辑不变，新增拖动时 `translateZoneRect()` 让自定义窗口跟着走，松手 `flushZoneRects()`
+- `pages/topology/topology.css`：`.subnet-zone` 改 `pointer-events: none`，新增 `.subnet-zone-bar / -bar-bg / -title`，光标 `move`
+
+### ✅ 2. 网络组支持边框缩放（已完成 2026-12-16）
+
+- 新增 `topology/ZoneLayoutStore.ts`：按 `(指纹, origin)` 存每个子网的 `{x,y,w,h}`，最小 240×160，280ms 防抖落盘
+- `topology/SubnetGroups.ts`：`subnetZones()` 改为「人工矩形 ∪ 节点包围盒」——缩放不裁卡片，加节点也不冲掉用户尺寸；顺带 `pruneZoneRects()` 清理已消失的子网
+- 新增 `pages/topology/useSubnetZoneResize.ts`：4 边 + 4 角，1:1 跟手，触底时锚定对边不变形
+- `pages/topology/SubnetZones.tsx`：8 个透明命中区 + 对应 cursor；双击手柄或标题栏空白处还原为「贴合内容」
+- `pages/topology/topology.css`：`.subnet-zone-handle` 与 4 种缩放光标
+
+### ✅ 3. 控件位置按浏览器指纹隔离（已完成 2026-12-16）
+
+- 新增 `core/BrowserFingerprint.ts`：UA + platform + language + timezone + screen + DPR + Canvas 哈希 + WebGL renderer + 持久化 salt → 16 位 id
+- 新增 `core/ScopedStorage.ts`：`scopedKey(base, {origin})` 统一命名空间、`readJson/writeJson/removeKey`、`migrateLegacyKey` 一次性搬迁旧裸键
+- 已接入：`topology/NodePositionStore.ts`、`topology/SubnetLabelStore.ts`、`pages/topology/SettingsDrawer.tsx`、`topology/ZoneLayoutStore.ts`
+- 限制：指纹可伪造、会漂移；跨设备恢复仍需 `(账号, 指纹)` 双键
+
+### 4. 界面卡顿（性能）— 未开始
+
+**热点**（1-3 改完后依然成立）
+1. `pages/topology/TopologyPage.tsx:41-49` 每次 `notify()` 全量重跑 `syncPlacedNodes` / `ResolveIpConflicts` / `BuildEdgeGraph` / `subnetZones`，并重建整棵 SVG
+2. `state` 是整体可变对象，`AppRoot` 整树刷新 → 子组件拿不到稳定 props，memo 全失效
+3. `pages/topology/AgentNodes.tsx:76` 每节点一个 `foreignObject`，每帧光栅化
+4. `bottomDock.css:27`、`nginxTreePanel.css:16` 的 `backdrop-filter` 压在实时重绘层上
+5. `pages/topology/MeshEdges.tsx` 每条边一个 `<path>` + `stroke-dasharray` 动画
+6. `topology/PositionTween.ts` 每帧对全部节点插值
+7. `topology/PcbRouter.ts` + `pcbRoute.worker.ts`：是否按连通块增量重算待确认
+
+**顺序**：分层 memo → 拖拽期降级为纯 SVG → 视口裁剪（>80 节点）→ 边增量 diff → 派生值按 revision 缓存 → 只动画 `transform` / `opacity`
+
+**C/WASM 边界**：值得的只有 `PcbRouter` 寻路、大规模布局、RTT 排序；DOM/SVG 渲染与事件分发不适合。先做完上面几条，多数卡顿来自重复渲染，直接上 WASM 常常只优化了 10% 的耗时。
+
+### 5. 修复 Safari 下卡片与线段不显示 — 未开始
+
+**现象**：Chrome 正常，Safari（macOS / iOS）Agent 卡片与连线不可见。
+
+**排查顺序**
+1. `AgentNodes.tsx:76` 的 `foreignObject` 卡片，挂在 `<g transform>` 内、外层 viewBox 缩放——Safari 最易整块空白
+2. `TopologyPage.tsx:72-95` 的 `<pattern id="cam-grid">` 全屏铺底 + `vectorEffect`（Safari 已知缺陷）
+3. `MeshEdges` 的 `stroke` 走 CSS 变量且带 `transition: stroke`（Safari 可能停在 none）
+4. `.node-card { width/height: 100% }` 在 `foreignObject` 内非 1 缩放比下可能算 0
+
+**修复方向**：卡片改纯 SVG（`rect` + `text`），去掉常驻 `foreignObject`，同时消掉性能热点 3；`stroke` 写成元素属性并去掉过渡；重命名输入框改为临时 `foreignObject` 或 HTML 覆盖层。
+
+**验收**：Safari 17/18 双端、`prefers-reduced-motion` 开与关、50%/150% 缩放、节点 > 30。
+
+---
+
+## 待补
+
+- 【位置待指定】网络组数据是否要同步到 Master（多端一致），当前仅本地按指纹保存
+- 【位置待指定】第 4、5 项优先级是否需要调整

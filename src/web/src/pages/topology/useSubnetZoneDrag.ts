@@ -3,6 +3,7 @@ import { dragClickPx } from "../../core/constants";
 import { clientToSvg } from "../../camera/SvgCoords";
 import { notify, state } from "../../core/state";
 import { setNodePosition } from "../../topology/SyncPlacedNodes";
+import { flushZoneRects, translateZoneRect } from "../../topology/ZoneLayoutStore";
 import { zoneRootIds, type SubnetZone } from "../../topology/SubnetGroups";
 
 type DragState = {
@@ -19,8 +20,12 @@ type DragState = {
 };
 
 /**
- * Drag a subnet zone box: moves every free/mother card in that prefix by the
- * same delta. Attached children stay slotted under their mothers.
+ * Move a subnet zone by its title bar only (macOS window semantics): every
+ * free/mother card in the prefix follows the same delta, attached children
+ * stay slotted under their mother, and a stored window rect moves with them.
+ *
+ * The zone body deliberately has no drag handler — dragging empty space inside
+ * a zone still pans the canvas.
  */
 export function useSubnetZoneDrag() {
   const drag = useRef<DragState | null>(null);
@@ -77,6 +82,7 @@ export function useSubnetZoneDrag() {
       if (!p) continue;
       setNodePosition(id, p.x + dx, p.y + dy);
     }
+    translateZoneRect(d.prefix, dx, dy);
     notify();
   }
 
@@ -92,6 +98,7 @@ export function useSubnetZoneDrag() {
       /* ignore */
     }
     if (d.moved) {
+      flushZoneRects();
       state.draggingZone = null;
       notify();
     }

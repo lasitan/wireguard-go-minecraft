@@ -2,6 +2,7 @@ import type { Mesh, PlacedNode } from "../core/models";
 import { CARD_BOTTOM, CARD_HALF_W, CARD_TOP, stackHitBounds } from "./MagnetLayout";
 import { state } from "../core/state";
 import { isMother } from "./MagnetStacks";
+import { getZoneRect, pruneZoneRects } from "./ZoneLayoutStore";
 
 const ZONE_PAD = 36;
 
@@ -88,15 +89,24 @@ export function subnetZones(mesh: Mesh, placed: PlacedNode[]): SubnetZone[] | nu
       maxX = Math.max(maxX, b.maxX);
       maxY = Math.max(maxY, b.maxY);
     }
+    // Bounds follow the cards; the stored rect is the user's window size and is
+    // always united with them, so resizing never clips a card and a new card
+    // never discards the size the user picked.
+    const cardMinX = minX - ZONE_PAD;
+    const cardMinY = minY - ZONE_PAD;
+    const cardMaxX = maxX + ZONE_PAD;
+    const cardMaxY = maxY + ZONE_PAD;
+    const user = getZoneRect(prefix);
     zones.push({
       prefix,
       nodeIds: nodes.map((p) => p.node.id),
-      minX: minX - ZONE_PAD,
-      minY: minY - ZONE_PAD,
-      maxX: maxX + ZONE_PAD,
-      maxY: maxY + ZONE_PAD,
+      minX: user ? Math.min(user.x, cardMinX) : cardMinX,
+      minY: user ? Math.min(user.y, cardMinY) : cardMinY,
+      maxX: user ? Math.max(user.x + user.w, cardMaxX) : cardMaxX,
+      maxY: user ? Math.max(user.y + user.h, cardMaxY) : cardMaxY,
     });
   }
+  pruneZoneRects(new Set(byPrefix.keys()));
   return zones;
 }
 

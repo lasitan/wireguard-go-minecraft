@@ -1,11 +1,18 @@
 import { VIEW } from "../core/constants";
 import type { Mesh } from "../core/models";
 import { state } from "../core/state";
+import { migrateLegacyKey, readJson, scopedKey, writeJson } from "../core/ScopedStorage";
 
-const KEY_PREFIX = "lasitan_topo_pos:";
+const BASE = "lasitan_topo_pos";
 
+/** Per browser fingerprint + per Master origin: two admins keep their own layout. */
 function storageKey(): string {
-  return KEY_PREFIX + window.location.origin;
+  return scopedKey(BASE, { origin: true });
+}
+
+/** Pre-fingerprint key, migrated on first read. */
+function legacyKey(): string {
+  return `${BASE}:${window.location.origin}`;
 }
 
 type WorldPos = { x: number; y: number };
@@ -36,20 +43,15 @@ function toStored(p: WorldPos): StoredPos {
 }
 
 function readRaw(): PosMap {
-  try {
-    const raw = localStorage.getItem(storageKey());
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== "object") return {};
-    const out: PosMap = {};
-    for (const [id, v] of Object.entries(parsed)) {
-      const p = toWorld(v);
-      if (p) out[id] = p;
-    }
-    return out;
-  } catch {
-    return {};
+  migrateLegacyKey(legacyKey(), storageKey());
+  const parsed = readJson<Record<string, unknown>>(storageKey());
+  if (!parsed || typeof parsed !== "object") return {};
+  const out: PosMap = {};
+  for (const [id, v] of Object.entries(parsed)) {
+    const p = toWorld(v);
+    if (p) out[id] = p;
   }
+  return out;
 }
 
 /** Restore saved layout; only fills ids not yet present in memory (safe during mesh poll). */
@@ -83,9 +85,5 @@ export function flushNodePositionsToStorage(mesh: Mesh | null) {
     if (!live.has(id)) continue;
     out[id] = toStored(state.nodePositions[id]);
   }
-  try {
-    localStorage.setItem(storageKey(), JSON.stringify(out));
-  } catch {
-    /* quota / private mode */
-  }
+  writeJson(storageKey(), out);
 }

@@ -1,26 +1,28 @@
-const KEY_PREFIX = "lasitan_subnet_labels:";
+import { migrateLegacyKey, readJson, scopedKey, writeJson } from "../core/ScopedStorage";
 
+const BASE = "lasitan_subnet_labels";
+
+/** Per browser fingerprint + per Master origin. */
 function storageKey(): string {
-  return KEY_PREFIX + window.location.origin;
+  return scopedKey(BASE, { origin: true });
+}
+
+function legacyKey(): string {
+  return `${BASE}:${window.location.origin}`;
 }
 
 /** Display names for VPN subnet zones, keyed by prefix (e.g. "10.20.0.0/24"). */
 export type SubnetLabelMap = Record<string, string>;
 
 function readRaw(): SubnetLabelMap {
-  try {
-    const raw = localStorage.getItem(storageKey());
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object") return {};
-    const out: SubnetLabelMap = {};
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof v === "string" && v.trim()) out[k] = v.trim();
-    }
-    return out;
-  } catch {
-    return {};
+  migrateLegacyKey(legacyKey(), storageKey());
+  const parsed = readJson<Record<string, unknown>>(storageKey());
+  if (!parsed || typeof parsed !== "object") return {};
+  const out: SubnetLabelMap = {};
+  for (const [k, v] of Object.entries(parsed)) {
+    if (typeof v === "string" && v.trim()) out[k] = v.trim();
   }
+  return out;
 }
 
 let cache: SubnetLabelMap | null = null;
@@ -41,9 +43,5 @@ export function setSubnetLabel(prefix: string, name: string) {
   if (!trimmed) delete labels[prefix];
   else labels[prefix] = trimmed.slice(0, 64);
   cache = labels;
-  try {
-    localStorage.setItem(storageKey(), JSON.stringify(labels));
-  } catch {
-    /* quota / private mode */
-  }
+  writeJson(storageKey(), labels);
 }

@@ -1,0 +1,34 @@
+---
+description: Lasitan Cluster 前端 UI 规范：一切界面改动完全参考 Apple macOS 设计语言（HIG）
+globs: src/web/src/**/*.tsx, src/web/src/**/*.ts, src/web/src/**/*.css
+alwaysApply: false
+---
+
+# UI 规范：完全参考 macOS 设计语言
+
+完整规范见 `docs/ui-design.md`。改动 `src/web/src` 下的任何界面代码前先读它，并遵守下列硬性条款。
+
+## MUST
+
+1. **栅格**：所有间距、尺寸都是 4 的倍数；常用 4 / 8 / 12 / 16 / 24 / 32。
+2. **可点击区域** ≥ 28×28；键盘可达；focus 环 3px `rgba(243, 128, 32, 0.35)`。
+3. **字体**：`"SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif`；正文 13/400/18，标题 13/590/18，辅助 11/400/15，数字用 `tabular-nums`。不得小于 11px。
+4. **圆角**：控件 6，卡片 10，面板/窗口 12–14，胶囊 999。
+5. **阴影**：两层（`0 0 0 0.5px rgba(0,0,0,.06)` + `0 8px 24px rgba(0,0,0,.10)`）。不得用夸张重阴影。
+6. **动效**：hover 120ms、开合 180–220ms、相机/补间 320–380ms；直接操作（拖拽、缩放）0ms 跟手。只动画 `transform` / `opacity`。必须尊重 `prefers-reduced-motion: reduce`。
+7. **窗口式交互**（网络组、抽屉、浮层）：
+   - 只有**标题栏**可拖动，`cursor: move`；整块可拖是 bug
+   - 四边 8px、四角 14px 命中区，光标 `ew-resize / ns-resize / nwse-resize / nesw-resize`
+   - 双击标题栏 = 适应内容/还原
+   - 有最小尺寸（240×160），到界即停，不出现负宽高
+   - 拖动/缩放中不得触发点击、重命名、画布平移
+8. **持久化**：位置与尺寸一律走 `core/ScopedStorage.ts` 的 `(浏览器指纹[, origin])` 命名空间，不得直接写 `localStorage` 裸键。
+9. **Safari 兼容**：静态图形用纯 SVG（`rect` / `text`）；常驻内容禁止 `foreignObject`；SVG 表现属性（`stroke` / `fill`）不加 `transition`；全屏背景禁止 `<pattern>` + `vector-effect`。
+10. **性能**：`backdrop-filter` 不得盖在每帧重绘的层上；不给动画元素加 `filter`；新增交互先确认不会导致整树重渲染。
+
+## NEVER
+
+- 用品牌橙大面积铺色（只用于强调、选中、状态）
+- 给 SVG 加 `transition: stroke` / `filter`
+- 引入新的 UI 依赖（组件库、动画库）而不先说明
+- 改动 `src/master/ui/dist`（构建产物，由 `deploy/scripts/build-master-ui.sh` 生成）

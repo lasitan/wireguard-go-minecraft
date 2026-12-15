@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { MASTER_ID } from "../../core/constants";
+import { migrateLegacyKey, scopedKey } from "../../core/ScopedStorage";
 import { state } from "../../core/state";
 import { ResolveIpConflicts } from "../../topology/ResolveIpConflicts";
 import { goHome } from "../../app/FocusNav";
@@ -7,21 +8,32 @@ import { AgentPanel } from "../agentPanel/AgentPanel";
 import { MasterPanel } from "../masterPanel/MasterPanel";
 import "./drawer.css";
 
-const SIZE_KEY = "lasitan_drawer_size";
+const SIZE_BASE = "lasitan_drawer_size";
 const MIN_W = 300;
 const MIN_H = 280;
 
 type DrawerSize = { w: number; h: number };
 
+/** Per browser fingerprint: each admin keeps their own drawer size. */
+function sizeKey(): string {
+  return scopedKey(SIZE_BASE);
+}
+
 function loadSize(): DrawerSize {
+  migrateLegacyKey(SIZE_BASE, sizeKey());
+  let raw: string | null = null;
   try {
-    const raw = localStorage.getItem(SIZE_KEY);
-    if (raw) {
+    raw = localStorage.getItem(sizeKey());
+  } catch {
+    /* private mode */
+  }
+  if (raw) {
+    try {
       const v = JSON.parse(raw) as DrawerSize;
       if (typeof v.w === "number" && typeof v.h === "number") return clampSize(v.w, v.h);
+    } catch {
+      /* ignore */
     }
-  } catch {
-    /* ignore */
   }
   return clampSize(380, typeof window !== "undefined" ? window.innerHeight : 720);
 }
@@ -60,7 +72,11 @@ export function SettingsDrawer() {
   const persist = useCallback((next: DrawerSize) => {
     sizeRef.current = next;
     setSize(next);
-    localStorage.setItem(SIZE_KEY, JSON.stringify(next));
+    try {
+      localStorage.setItem(sizeKey(), JSON.stringify(next));
+    } catch {
+      /* quota / private mode */
+    }
   }, []);
 
   const onEdgeDown = (edge: Edge) => (e: ReactPointerEvent<HTMLDivElement>) => {
