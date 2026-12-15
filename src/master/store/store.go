@@ -127,6 +127,14 @@ CREATE TABLE IF NOT EXISTS forwards (
   dest_node_id TEXT NOT NULL,
   dest_port INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS nginx_certs (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL DEFAULT '',
+  cert_pem TEXT NOT NULL,
+  key_pem TEXT NOT NULL,
+  not_after TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT ''
+);
 `)
 	if err != nil {
 		return err
@@ -172,6 +180,7 @@ func (s *Store) addMissingNodeColumns() error {
 		{"geo_updated_at", "TEXT NOT NULL DEFAULT ''"},
 		{"cluster_id", "TEXT NOT NULL DEFAULT ''"},
 		{"udp_mode", "INTEGER NOT NULL DEFAULT 0"},
+		{"nginx_json", "TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, c := range cols {
 		if have[c.name] {
@@ -346,7 +355,7 @@ func (s *Store) loadMeshLocked() (core.Mesh, error) {
 	fmt.Sscanf(revStr, "%d", &m.Revision)
 
 	rows, err := s.db.Query(`SELECT id, name, role, public_key, private_key, address, listen_port, endpoint, mtu, token, iface_name, poll_interval, transport_json, last_seen,
-		enabled, routes_json, address_changed_at, public_v4, public_v6, geo_country, geo_country_code, geo_updated_at, cluster_id, udp_mode FROM nodes ORDER BY rowid`)
+		enabled, routes_json, address_changed_at, public_v4, public_v6, geo_country, geo_country_code, geo_updated_at, cluster_id, udp_mode, nginx_json FROM nodes ORDER BY rowid`)
 	if err != nil {
 		return m, err
 	}
@@ -354,9 +363,9 @@ func (s *Store) loadMeshLocked() (core.Mesh, error) {
 	for rows.Next() {
 		var n core.Node
 		var listenPort, mtu, enabled, udpMode int
-		var transport, lastSeen, routes, addrChanged, geoUpdated string
+		var transport, lastSeen, routes, addrChanged, geoUpdated, nginxJSON string
 		if err := rows.Scan(&n.ID, &n.Name, &n.Role, &n.PublicKey, &n.PrivateKey, &n.Address, &listenPort, &n.Endpoint, &mtu, &n.Token, &n.Interface, &n.PollInterval, &transport, &lastSeen,
-			&enabled, &routes, &addrChanged, &n.PublicV4, &n.PublicV6, &n.GeoCountry, &n.GeoCountryCode, &geoUpdated, &n.Cluster, &udpMode); err != nil {
+			&enabled, &routes, &addrChanged, &n.PublicV4, &n.PublicV6, &n.GeoCountry, &n.GeoCountryCode, &geoUpdated, &n.Cluster, &udpMode, &nginxJSON); err != nil {
 			return m, err
 		}
 		n.ListenPort = uint16(listenPort)
@@ -367,6 +376,12 @@ func (s *Store) loadMeshLocked() (core.Mesh, error) {
 		n.LastSeen = parseTime(lastSeen)
 		n.Disabled = enabled == 0
 		n.UdpMode = udpMode != 0
+		if nginxJSON != "" {
+			var ng core.NginxConfig
+			if err := json.Unmarshal([]byte(nginxJSON), &ng); err == nil {
+				n.Nginx = &ng
+			}
+		}
 		_ = json.Unmarshal([]byte(routes), &n.Routes)
 		n.AddressChangedAt = parseTime(addrChanged)
 		n.GeoUpdatedAt = parseTime(geoUpdated)
@@ -494,11 +509,17 @@ func (s *Store) replaceMeshLocked(m core.Mesh) error {
 		if n.UdpMode {
 			udpMode = 1
 		}
+		nginxJSON := ""
+		if n.Nginx != nil {
+			if b, err := json.Marshal(n.Nginx); err == nil {
+				nginxJSON = string(b)
+			}
+		}
 		if _, err := tx.Exec(`INSERT INTO nodes(id, name, role, public_key, private_key, address, listen_port, endpoint, mtu, token, iface_name, poll_interval, transport_json, last_seen,
-			enabled, routes_json, address_changed_at, public_v4, public_v6, geo_country, geo_country_code, geo_updated_at, cluster_id, udp_mode)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			enabled, routes_json, address_changed_at, public_v4, public_v6, geo_country, geo_country_code, geo_updated_at, cluster_id, udp_mode, nginx_json)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			n.ID, n.Name, n.Role, n.PublicKey, n.PrivateKey, n.Address, int(n.ListenPort), n.Endpoint, n.MTU, n.Token, n.Interface, n.PollInterval, tr, formatTime(n.LastSeen),
-			enabled, string(routes), formatTime(n.AddressChangedAt), n.PublicV4, n.PublicV6, n.GeoCountry, n.GeoCountryCode, formatTime(n.GeoUpdatedAt), n.Cluster, udpMode); err != nil {
+			enabled, string(routes), formatTime(n.AddressChangedAt), n.PublicV4, n.PublicV6, n.GeoCountry, n.GeoCountryCode, formatTime(n.GeoUpdatedAt), n.Cluster, udpMode, nginxJSON); err != nil {
 			return err
 		}
 	}
@@ -675,10 +696,15 @@ func (s *Store) DesiredForToken(token string) (*core.DesiredConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	certs, err := s.nginxCertMapLocked()
+	if err != nil {
+		return nil, err
+	}
 	return core.CompileDesired(&m, n.ID, core.DesiredDefaults{
 		InterfaceName: settings.DefaultIface,
 		PollInterval:  settings.DefaultPoll,
 		Transport:     settings.TransportJSON,
+		NginxCerts:    certs,
 	})
 }
 
@@ -693,10 +719,15 @@ func (s *Store) DesiredForNode(nodeID string) (*core.DesiredConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	certs, err := s.nginxCertMapLocked()
+	if err != nil {
+		return nil, err
+	}
 	return core.CompileDesired(&m, nodeID, core.DesiredDefaults{
 		InterfaceName: settings.DefaultIface,
 		PollInterval:  settings.DefaultPoll,
 		Transport:     settings.TransportJSON,
+		NginxCerts:    certs,
 	})
 }
 
@@ -713,10 +744,15 @@ func (s *Store) DesiredForNodes(ids []string) (map[string]*core.DesiredConfig, e
 	if err != nil {
 		return nil, err
 	}
+	certs, err := s.nginxCertMapLocked()
+	if err != nil {
+		return nil, err
+	}
 	def := core.DesiredDefaults{
 		InterfaceName: settings.DefaultIface,
 		PollInterval:  settings.DefaultPoll,
 		Transport:     settings.TransportJSON,
+		NginxCerts:    certs,
 	}
 	out := make(map[string]*core.DesiredConfig, len(ids))
 	plan := s.planLocked(&m)

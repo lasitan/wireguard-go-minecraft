@@ -24,6 +24,9 @@ const (
 	TypeError      MsgType = 8
 	TypeUpdate     MsgType = 9  // Master -> Agent: self-update now
 	TypeUpdateAck  MsgType = 10 // Agent -> Master: updater started or refused
+	// TypeNginxStatus carries JSON core.NginxStatus. Rare, so JSON inside the
+	// binary envelope like ConfigPush.
+	TypeNginxStatus MsgType = 11
 )
 
 const headerLen = 5

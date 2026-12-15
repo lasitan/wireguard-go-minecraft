@@ -1,75 +1,281 @@
+/*
+ * Nginx panel — macOS window idioms: 28px title row, 13px body text, 6/10/12
+ * radii, double shadow, one accent. Wide enough for the site editor, scrolls
+ * internally, never reflows the stage behind it.
+ */
 .nginx-panel {
   position: absolute;
   right: 14px;
   bottom: 88px;
   z-index: 6;
-  width: min(320px, calc(100vw - 28px));
-  max-height: min(520px, calc(100vh - 110px));
+  width: min(440px, calc(100vw - 28px));
+  max-height: min(660px, calc(100vh - 118px));
   display: flex;
   flex-direction: column;
-  background: rgba(255, 255, 255, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.65);
-  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.68);
+  border-radius: 14px;
   box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.7) inset,
-    0 18px 40px rgba(27, 36, 48, 0.14);
-  backdrop-filter: blur(22px) saturate(1.45);
-  -webkit-backdrop-filter: blur(22px) saturate(1.45);
+    0 1px 0 rgba(255, 255, 255, 0.72) inset,
+    0 1px 2px rgba(27, 36, 48, 0.08),
+    0 18px 40px rgba(27, 36, 48, 0.16);
+  backdrop-filter: blur(24px) saturate(1.5);
+  -webkit-backdrop-filter: blur(24px) saturate(1.5);
   overflow: hidden;
   pointer-events: auto;
+  font-size: 13px;
+  color: var(--text);
 }
 .nginx-panel-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 0.75rem;
-  padding: 1rem 1rem 0.75rem;
-  border-bottom: 1px solid rgba(226, 232, 240, 0.7);
+  gap: 12px;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid rgba(226, 232, 240, 0.72);
   flex-shrink: 0;
 }
 .nginx-panel-kicker {
-  font-size: 0.68rem;
+  font-size: 10px;
+  font-weight: 590;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
-  letter-spacing: 0.08em;
   color: var(--muted);
-  margin-bottom: 0.15rem;
+  margin-bottom: 2px;
 }
 .nginx-panel-head h2 {
   margin: 0;
-  font-size: 1.1rem;
-  letter-spacing: -0.02em;
+  font-size: 15px;
+  font-weight: 590;
+  letter-spacing: -0.01em;
+}
+.nginx-head-actions {
+  display: flex;
+  gap: 4px;
+}
+.nginx-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-bottom: 1px solid rgba(226, 232, 240, 0.6);
+  font-size: 12px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.nginx-crumbs button {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.nginx-crumbs button:hover:not(:disabled) {
+  background: rgba(27, 36, 48, 0.06);
+  color: var(--text);
+}
+.nginx-crumbs button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.nginx-crumbs button.is-current {
+  color: var(--text);
+  font-weight: 590;
+}
+.nginx-crumb-leaf {
+  color: var(--text);
+  font-weight: 590;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .nginx-panel-body {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 0.55rem 0.45rem 0.7rem;
+  padding: 10px 12px 14px;
+  overscroll-behavior: contain;
 }
+.nginx-panel-foot {
+  display: flex;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  border-top: 1px solid rgba(226, 232, 240, 0.72);
+  flex-shrink: 0;
+}
+
+/* —— 文字 —— */
+.nginx-hint {
+  margin: 6px 2px 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.nginx-error {
+  margin: 6px 2px 8px;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #a1263a;
+  background: rgba(217, 72, 95, 0.1);
+  border-radius: 6px;
+  word-break: break-word;
+}
+.nginx-note {
+  margin: 6px 2px 8px;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  color: #0f6b48;
+  background: rgba(18, 183, 106, 0.12);
+  border-radius: 6px;
+}
+.nginx-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 4px;
+}
+
+/* —— 区块头 —— */
+.nginx-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 10px 2px 6px;
+  font-size: 11.5px;
+  font-weight: 590;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+.nginx-section-actions {
+  display: flex;
+  gap: 10px;
+}
+.nginx-section-actions button {
+  border: 0;
+  background: transparent;
+  color: var(--accent-deep);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 5px;
+}
+.nginx-section-actions button:hover {
+  background: rgba(243, 128, 32, 0.12);
+}
+
+/* —— 母卡多选 —— */
+.nginx-picklist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.nginx-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.nginx-pick:hover {
+  background: rgba(243, 128, 32, 0.08);
+}
+.nginx-pick input[type="checkbox"] {
+  accent-color: var(--accent);
+  margin: 0;
+}
+.nginx-pick-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nginx-pick-addr {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+/* —— 状态徽标 —— */
+.nginx-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 590;
+  background: rgba(27, 36, 48, 0.07);
+  color: var(--muted);
+}
+.nginx-badge.is-ok {
+  background: rgba(18, 183, 106, 0.14);
+  color: #0f6b48;
+}
+.nginx-badge.is-idle {
+  background: rgba(226, 160, 8, 0.16);
+  color: #8a5a00;
+}
+.nginx-badge.is-error {
+  background: rgba(217, 72, 95, 0.16);
+  color: #a1263a;
+}
+
+/* —— 树杈 —— */
 .nginx-tree {
-  font-size: 0.82rem;
+  font-size: 13px;
 }
 .nginx-branch {
   position: relative;
 }
+.nginx-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px;
+  font-size: 11.5px;
+  font-weight: 590;
+  color: var(--muted);
+}
+.nginx-group-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nginx-group-count {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(27, 36, 48, 0.07);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
 .nginx-children {
   position: relative;
-  margin-left: 0.85rem;
-  padding-left: 0.55rem;
-  border-left: 1px solid rgba(148, 163, 184, 0.45);
+  margin-left: 10px;
+  padding-left: 10px;
+  border-left: 1px solid rgba(148, 163, 184, 0.42);
 }
 .nginx-row {
   display: flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 6px;
   width: 100%;
   margin: 1px 0;
-  padding: 0.28rem 0.45rem 0.28rem calc(0.35rem + var(--depth) * 0px);
+  padding: 6px 8px;
   background: transparent;
   border: 0;
   border-radius: 8px;
   color: var(--text);
   text-align: left;
-  font-weight: 500;
+  font: inherit;
   cursor: pointer;
 }
 .nginx-row:hover {
@@ -80,51 +286,341 @@
   color: var(--accent-deep);
 }
 .nginx-twist {
-  width: 0.85rem;
+  width: 12px;
   flex: 0 0 auto;
-  font-size: 0.65rem;
+  font-size: 10px;
   color: var(--muted);
   text-align: center;
 }
 .nginx-glyph {
-  width: 1rem;
+  width: 14px;
   flex: 0 0 auto;
   color: var(--muted);
-  font-size: 0.78rem;
+  font-size: 12px;
   text-align: center;
 }
-.nginx-row.kind-root .nginx-glyph { color: var(--accent-deep); }
-.nginx-row.kind-location .nginx-label { font-weight: 450; color: var(--muted); }
-.nginx-row.kind-location.is-selected .nginx-label { color: var(--accent-deep); }
 .nginx-label {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  overflow: hidden;
+}
+.nginx-row-meta {
+  font-size: 10.5px;
+  font-style: normal;
+  font-weight: 400;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.nginx-panel-foot {
+
+/* —— 母卡详情头 —— */
+.nginx-mother-head {
   display: flex;
-  gap: 0.45rem;
-  padding: 0.7rem 0.85rem 0.85rem;
-  border-top: 1px solid rgba(226, 232, 240, 0.7);
-  flex-shrink: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 4px 8px;
+  border-bottom: 1px solid rgba(226, 232, 240, 0.6);
+  margin-bottom: 4px;
 }
-.nginx-apply,
-.nginx-reload {
-  flex: 1;
-  padding: 0.55rem 0.7rem;
+.nginx-mother-head strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 590;
+}
+
+/* —— 网站（主岔） —— */
+.nginx-sites {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.nginx-site {
+  border: 1px solid rgba(226, 232, 240, 0.9);
   border-radius: 10px;
-  font-weight: 650;
-  font-size: 0.82rem;
+  background: rgba(255, 255, 255, 0.62);
+  overflow: hidden;
+}
+.nginx-site.is-open {
+  border-color: rgba(243, 128, 32, 0.4);
+  background: #fff;
+}
+.nginx-site-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+}
+.nginx-site-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.nginx-site-name {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nginx-site-ports {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.nginx-site-body {
+  padding: 2px 10px 10px;
+  border-top: 1px solid rgba(226, 232, 240, 0.7);
+}
+
+/* —— 表单 —— */
+.nginx-subhead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 6px;
+  font-size: 11px;
+  font-weight: 590;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.nginx-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 10px;
+}
+.nginx-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.nginx-grid .nginx-field.is-wide,
+.nginx-field.is-wide {
+  grid-column: 1 / -1;
+}
+.nginx-field-label {
+  font-size: 11px;
+  color: var(--muted);
+}
+.nginx-field-hint {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--muted);
+  opacity: 0.85;
+}
+.nginx-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 4px 7px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: #fff;
+  border: 1px solid rgba(198, 208, 220, 0.9);
+  border-radius: 6px;
+  outline: none;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.nginx-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(243, 128, 32, 0.16);
+}
+.nginx-input.is-port {
+  width: 64px;
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+.nginx-input.is-path {
+  width: 84px;
+  flex: 0 0 auto;
+}
+.nginx-input.is-kind {
+  width: 84px;
+  flex: 0 0 auto;
+}
+.nginx-textarea {
+  resize: vertical;
+  min-height: 28px;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.4;
+  margin-top: 4px;
+}
+.nginx-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+.nginx-check input[type="checkbox"] {
+  accent-color: var(--accent);
+  margin: 0;
+}
+.nginx-check.is-wide {
+  grid-column: 1 / -1;
+}
+.nginx-checks {
+  display: flex;
+  gap: 14px;
+  margin-top: 8px;
+}
+.nginx-listen-list,
+.nginx-locations {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.nginx-listen,
+.nginx-location {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.nginx-switch {
+  display: inline-flex;
+  margin-left: auto;
+}
+.nginx-switch input[type="checkbox"] {
+  accent-color: var(--accent);
+  margin: 0;
+}
+.nginx-linkbtn {
+  align-self: flex-start;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent-deep);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.nginx-linkbtn:hover {
+  background: rgba(243, 128, 32, 0.12);
+}
+.nginx-icon-danger {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 20px;
+  cursor: pointer;
+}
+.nginx-icon-danger:hover {
+  background: rgba(217, 72, 95, 0.14);
+  color: #a1263a;
+}
+
+/* —— 证书库 —— */
+.nginx-certs {
+  margin-top: 14px;
+  border-top: 1px solid rgba(226, 232, 240, 0.6);
+  padding-top: 8px;
+}
+.nginx-certs-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 590;
+  cursor: pointer;
+}
+.nginx-certs-toggle span:first-child {
+  flex: 1;
+  text-align: left;
+}
+.nginx-certs-body {
+  padding: 2px 2px 4px;
+}
+.nginx-cert-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
+  font-size: 11.5px;
+}
+.nginx-cert-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* —— 底栏按钮 —— */
+.nginx-apply,
+.nginx-reload,
+.nginx-danger {
+  flex: 1;
+  padding: 6px 10px;
+  border-radius: 7px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 590;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
 }
 .nginx-apply {
   background: var(--accent);
   color: #fff;
-  border: 0;
+  border: 1px solid transparent;
 }
-.nginx-apply:hover { background: var(--accent-deep); }
+.nginx-apply:hover:not(:disabled) {
+  background: var(--accent-deep);
+}
 .nginx-reload {
-  background: rgba(255, 255, 255, 0.7);
+  background: rgba(255, 255, 255, 0.78);
   color: var(--text);
   border: 1px solid var(--border);
 }
-.nginx-reload:hover { background: #fff; }
+.nginx-reload:hover:not(:disabled) {
+  background: #fff;
+}
+.nginx-danger {
+  flex: 0 0 auto;
+  background: transparent;
+  color: #a1263a;
+  border: 1px solid rgba(217, 72, 95, 0.36);
+}
+.nginx-danger:hover:not(:disabled) {
+  background: rgba(217, 72, 95, 0.1);
+}
+.nginx-apply:disabled,
+.nginx-reload:disabled,
+.nginx-danger:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

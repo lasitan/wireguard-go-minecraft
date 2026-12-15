@@ -68,6 +68,9 @@ type DesiredDefaults struct {
 	InterfaceName string
 	PollInterval  string
 	Transport     json.RawMessage
+	// NginxCerts is Master's certificate library, keyed by cert id. Rendering
+	// happens here so agents receive plain files instead of templates.
+	NginxCerts map[string]NginxCert
 }
 
 // CompileDesired builds the per-node desired config from the mesh table.
@@ -120,6 +123,13 @@ func CompileDesiredWithPlan(mesh *Mesh, plan *Plan, nodeID string, defaults Desi
 		UdpMode:   udpMode,
 		Peers:     []DesiredPeer{},
 		Forwards:  []DesiredForward{},
+	}
+	if n.Nginx != nil {
+		rendered, err := RenderNginx(n.Nginx, defaults.NginxCerts, n.Name)
+		if err != nil {
+			return nil, fmt.Errorf("node %s nginx: %w", n.ID, err)
+		}
+		out.Nginx = rendered
 	}
 	if n.Disabled {
 		// Tunnel down: no peers, no forwards. The control connection stays up.

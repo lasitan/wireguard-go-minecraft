@@ -245,3 +245,97 @@ export type TopologyEdge = {
 };
 
 export type IpConflictMap = Map<string, true>;
+
+/* —— Nginx (per mother card) ———————————————————————————————— */
+
+export type NginxListen = { port: number; tls?: boolean; http2?: boolean };
+
+/** Only valid when at least one listen carries TLS; plain :80 forbids certs. */
+export type NginxTLS = { certId: string; protocols?: string };
+
+/**
+ * WebSocket plumbing. nginx cannot compress ws payloads itself, so
+ * compression="on" forwards the client's Sec-WebSocket-Extensions header.
+ */
+export type NginxWS = {
+  enabled: boolean;
+  compression?: "" | "on" | "off";
+  readTimeout?: string;
+  sendTimeout?: string;
+};
+
+export type NginxGRPC = {
+  enabled: boolean;
+  socketKeepalive?: boolean;
+  readTimeout?: string;
+  sendTimeout?: string;
+  connectTimeout?: string;
+  bufferSize?: string;
+};
+
+export type NginxHTTP = {
+  clientMaxBodySize?: string;
+  keepaliveTimeout?: string;
+  sendTimeout?: string;
+  proxyConnectTimeout?: string;
+  proxyReadTimeout?: string;
+  proxySendTimeout?: string;
+  gzip?: boolean;
+  gzipCompLevel?: string;
+  gzipTypes?: string;
+  accessLog?: boolean;
+};
+
+export type NginxLocation = {
+  id: string;
+  path: string;
+  /** "" prefix | "=" exact | "~" regex */
+  match?: "" | "=" | "~";
+  kind: "proxy" | "grpc" | "static";
+  target?: string;
+  root?: string;
+  ws?: NginxWS;
+  grpc?: NginxGRPC;
+  http?: NginxHTTP;
+};
+
+export type NginxSite = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  listens: NginxListen[];
+  tls?: NginxTLS;
+  ws: NginxWS;
+  grpc: NginxGRPC;
+  http: NginxHTTP;
+  locations?: NginxLocation[];
+};
+
+export type NginxConfig = { enabled: boolean; version?: string; sites?: NginxSite[] };
+
+export type NginxCert = { id: string; name: string; notAfter?: string; createdAt?: string };
+
+export type NginxStatus = {
+  nodeId: string;
+  installed: boolean;
+  version?: string;
+  running: boolean;
+  managed: boolean;
+  appliedHash?: string;
+  error?: string;
+  updatedAt?: string;
+};
+
+export type NginxNode = {
+  id: string;
+  name: string;
+  cluster?: string;
+  address: string;
+  listenPort: number;
+  online: boolean;
+  disabled: boolean;
+  nginx?: NginxConfig;
+  status?: NginxStatus;
+};
+
+export type NginxView = { nodes: NginxNode[]; certs: NginxCert[] };

@@ -89,6 +89,9 @@ type Node struct {
 	// Cluster groups side-by-side magnet cards: members share config, and a
 	// card attached to one member mother is served by every member.
 	Cluster string `json:"cluster,omitempty"`
+	// Nginx is the per-mother reverse-proxy config (nil = never managed).
+	// Only mothers (ListenPort > 0) accept it; Master renders it to files.
+	Nginx *NginxConfig `json:"nginx,omitempty"`
 
 	// Server-observed fields (never accepted from admin mesh edits).
 	PublicV4       string    `json:"publicV4,omitempty"`
@@ -117,6 +120,11 @@ func (n *Node) PreserveServerFields(cur Node) {
 		n.AddressChangedAt = time.Now().UTC()
 	} else {
 		n.AddressChangedAt = cur.AddressChangedAt
+	}
+	// Nginx is edited through its own endpoint; a mesh edit that never saw the
+	// field must not wipe it.
+	if n.Nginx == nil {
+		n.Nginx = cur.Nginx
 	}
 }
 
@@ -154,6 +162,9 @@ type DesiredConfig struct {
 	Transport     json.RawMessage  `json:"transport,omitempty"`
 	// UdpMode: native WireGuard UDP only — no camouflage applied.
 	UdpMode bool `json:"udpMode,omitempty"`
+	// Nginx is set only for mothers whose admin config exists; Enabled=false
+	// means "stop the managed instance and remove generated sites".
+	Nginx *DesiredNginx `json:"nginx,omitempty"`
 }
 
 type DesiredIface struct {
@@ -177,6 +188,19 @@ type DesiredForward struct {
 	// Dest is "80", "1000-1002", or "*". Empty means DestPort alone.
 	Dest     string `json:"dest,omitempty"`
 	DestPort uint16 `json:"destPort"`
+}
+
+// NginxStatus is what a mother reports about its nginx instance. It is
+// advisory; Master keeps only the last value per node in memory.
+type NginxStatus struct {
+	NodeID      string    `json:"nodeId"`
+	Installed   bool      `json:"installed"`
+	Version     string    `json:"version,omitempty"`
+	Running     bool      `json:"running"`
+	Managed     bool      `json:"managed"` // our /etc/lasitan/nginx is in use
+	AppliedHash string    `json:"appliedHash,omitempty"`
+	Error       string    `json:"error,omitempty"`
+	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
 func EmptyMesh() Mesh {

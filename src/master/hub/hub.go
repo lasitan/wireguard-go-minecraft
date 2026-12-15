@@ -43,6 +43,11 @@ type Hub struct {
 	stats  *stats.StatsService
 	shards [hubShards]hubShard
 
+	// nginx status last reported per node (memory only; agents re-report on
+	// connect and after every nginx reconcile).
+	nginxMu sync.RWMutex
+	nginx   map[string]core.NginxStatus
+
 	// OnPublicIPs is called (in its own goroutine) when an agent reports
 	// public addresses; used to trigger GeoIP resolution.
 	OnPublicIPs func(nodeID, v4, v6 string)
@@ -80,11 +85,37 @@ type agentConn struct {
 }
 
 func NewHub(st *store.Store, statsSvc *stats.StatsService) *Hub {
-	h := &Hub{store: st, stats: statsSvc}
+	h := &Hub{store: st, stats: statsSvc, nginx: make(map[string]core.NginxStatus)}
 	for i := range h.shards {
 		h.shards[i].conns = make(map[string]*agentConn)
 	}
 	return h
+}
+
+// SetNginxStatus records the last status a mother reported.
+func (h *Hub) SetNginxStatus(st core.NginxStatus) {
+	h.nginxMu.Lock()
+	h.nginx[st.NodeID] = st
+	h.nginxMu.Unlock()
+}
+
+// NginxStatus returns the last reported status for one node.
+func (h *Hub) NginxStatus(nodeID string) (core.NginxStatus, bool) {
+	h.nginxMu.RLock()
+	defer h.nginxMu.RUnlock()
+	st, ok := h.nginx[nodeID]
+	return st, ok
+}
+
+// NginxStatuses snapshots every known status (nodeID -> status).
+func (h *Hub) NginxStatuses() map[string]core.NginxStatus {
+	h.nginxMu.RLock()
+	defer h.nginxMu.RUnlock()
+	out := make(map[string]core.NginxStatus, len(h.nginx))
+	for k, v := range h.nginx {
+		out[k] = v
+	}
+	return out
 }
 
 func (h *Hub) shard(nodeID string) *hubShard {
@@ -420,6 +451,13 @@ func (h *Hub) readLoop(c *agentConn) {
 			}
 		case wire.TypeUpdateAck:
 			c.deliverUpdateAck(f.Payload)
+		case wire.TypeNginxStatus:
+			var st core.NginxStatus
+			if err := json.Unmarshal(f.Payload, &st); err == nil {
+				st.NodeID = c.nodeID
+				st.UpdatedAt = now
+				h.SetNginxStatus(st)
+			}
 		}
 		if now.Sub(c.lastTouch) >= hubTouchThrottle {
 			c.lastTouch = now

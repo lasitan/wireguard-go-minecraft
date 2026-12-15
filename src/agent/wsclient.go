@@ -127,6 +127,9 @@ func (c *wsClient) run(ctx context.Context) (connected bool, err error) {
 	sctx, scancel := context.WithCancel(ctx)
 	defer scancel()
 	go c.statsLoop(sctx, ws, tick)
+	// Tell Master what this machine has before any config arrives, so the nginx
+	// panel can list already-installed mothers.
+	c.writeNginxStatus(sctx, ws, probeNginxStatus())
 
 	for {
 		rctx, rcancel := context.WithTimeout(sctx, wsReadTimeout)
@@ -155,6 +158,9 @@ func (c *wsClient) run(ctx context.Context) (connected bool, err error) {
 			}
 			if err := c.write(sctx, ws, wire.TypeConfigAck, ack.Marshal()); err != nil {
 				return true, err
+			}
+			if ack.OK && desired.Nginx != nil {
+				c.writeNginxStatus(sctx, ws, c.ap.nginx.snapshot())
 			}
 		case wire.TypeUpdate:
 			var cmd wire.UpdateCmd
@@ -220,6 +226,19 @@ func readWire(ctx context.Context, ws *websocket.Conn) (wire.Frame, error) {
 		return wire.Frame{}, errors.New("non-binary frame")
 	}
 	return wire.DecodeFrame(b)
+}
+
+// writeNginxStatus reports the managed nginx state; status is advisory so a
+// write failure only loses a UI refresh, never the tunnel.
+func (c *wsClient) writeNginxStatus(ctx context.Context, ws *websocket.Conn, st core.NginxStatus) {
+	if st.UpdatedAt.IsZero() {
+		st.UpdatedAt = time.Now().UTC()
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		return
+	}
+	_ = c.write(ctx, ws, wire.TypeNginxStatus, b)
 }
 
 func (c *wsClient) statsLoop(ctx context.Context, ws *websocket.Conn, every time.Duration) {

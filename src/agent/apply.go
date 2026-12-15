@@ -33,6 +33,8 @@ type applier struct {
 	udpMode    bool // currently applied bind mode (false = TCP camouflage)
 	pollEvery  time.Duration
 	masterHost string // where "@master:PORT" relay endpoints point
+
+	nginx *nginxManager // managed reverse proxy on mother cards
 }
 
 func newApplier(dev *device.Device, logger *device.Logger, iface string, fwdPtr **portfwd.PortForwardManager, fwdMu *sync.Mutex, masterURL string) *applier {
@@ -40,7 +42,7 @@ func newApplier(dev *device.Device, logger *device.Logger, iface string, fwdPtr 
 	if u, err := url.Parse(masterURL); err == nil {
 		host = u.Hostname()
 	}
-	return &applier{dev: dev, logger: logger, iface: iface, fwdPtr: fwdPtr, fwdMu: fwdMu, appliedRev: -1, newestRev: -1, pollEvery: 10 * time.Second, masterHost: host}
+	return &applier{dev: dev, logger: logger, iface: iface, fwdPtr: fwdPtr, fwdMu: fwdMu, appliedRev: -1, newestRev: -1, pollEvery: 10 * time.Second, masterHost: host, nginx: newNginxManager()}
 }
 
 // resetSession forgets the stale-revision floor. Called per Master session so a
@@ -159,6 +161,13 @@ func (a *applier) apply(desired *core.DesiredConfig) error {
 	if err := fwd.Reconcile(result.Peers); err != nil {
 		a.logger.Errorf("port forward: %v", err)
 		fmt.Fprintf(os.Stderr, "lasitan-cluster: warning: port forward: %v\n", err)
+	}
+
+	// Nginx is best-effort: a bad site must not fail the tunnel revision.
+	if desired.Nginx != nil {
+		if err := a.nginx.reconcile(desired.Nginx); err != nil {
+			fmt.Fprintf(os.Stderr, "lasitan-cluster: nginx: %v\n", err)
+		}
 	}
 
 	fmt.Fprintf(os.Stderr, "lasitan-cluster: applied mesh revision %d (node %s, %s, %d peers, %d forwards)\n",
