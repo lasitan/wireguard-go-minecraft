@@ -79,8 +79,8 @@ export type IpTraffic = {
   updatedAt?: number;
 };
 
-/** Master control link: ws = long connection, http = legacy polling. */
-export type LinkKind = "ws" | "http" | "offline";
+/** Master control link: grpc / ws = long connection, http = legacy polling. */
+export type LinkKind = "grpc" | "ws" | "http" | "offline";
 
 export type NodeStats = {
   nodeId: string;
@@ -108,6 +108,8 @@ export type TrafficRange = "1h" | "24h" | "7d" | "30d";
 export type TrafficPoint = { ts: number; rx: number; tx: number };
 
 export type TrafficSeries = {
+  /** Node the curve belongs to (also set on pushed frames). */
+  nodeId: string;
   range: TrafficRange;
   /** Bucket width in seconds. */
   step: number;

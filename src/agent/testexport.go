@@ -55,3 +55,19 @@ func NewWsClientForTest(boot *config.AgentBootstrap) *WsClient {
 func (c *WsClient) Run(ctx context.Context) (connected bool, err error) {
 	return c.run(ctx)
 }
+
+// HandshakeForTest authenticates over one named transport ("grpc" or "ws")
+// without entering the session loop, so tests can assert both work against a
+// live Master and that gRPC is tried first.
+func (c *WsClient) HandshakeForTest(ctx context.Context, transport string) (string, error) {
+	dial := c.dialGRPC
+	if transport == "ws" {
+		dial = c.dialWS
+	}
+	l, ack, err := c.handshake(ctx, dial)
+	if err != nil {
+		return "", err
+	}
+	l.close()
+	return ack.NodeID, nil
+}

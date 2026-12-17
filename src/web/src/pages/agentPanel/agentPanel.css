@@ -28,6 +28,8 @@
 }
 .link-badge.link-ws { color: #0e8a52; border-color: #bfe9d3; background: #f0fbf5; }
 .link-badge.link-ws .link-dot { background: var(--ok); animation: link-pulse 2s ease-in-out infinite; }
+.link-badge.link-grpc { color: #0e8a52; border-color: #bfe9d3; background: #f0fbf5; }
+.link-badge.link-grpc .link-dot { background: var(--ok); animation: link-pulse 2s ease-in-out infinite; }
 .link-badge.link-http { color: #9a6a00; border-color: #f0d78c; background: #fff8e6; }
 .link-badge.link-http .link-dot { background: var(--warn); }
 @keyframes link-pulse {

@@ -145,7 +145,15 @@ export function OverviewTab({
       <div className="ov-row">
         <span className="ov-label">控制链路</span>
         <div>
-          <b>{stats?.link === "ws" ? "WebSocket 二进制" : stats?.link === "http" ? "HTTP 轮询" : "未连接"}</b>
+          <b>
+            {stats?.link === "grpc"
+              ? "gRPC 长连接"
+              : stats?.link === "ws"
+                ? "WebSocket 长连接"
+                : stats?.link === "http"
+                  ? "HTTP 轮询"
+                  : "未连接"}
+          </b>
           {stats?.connectedAt ? <div className="tiny muted">连接于 {formatDateTime(stats.connectedAt)}</div> : null}
         </div>
       </div>
@@ -178,7 +186,7 @@ export function OverviewTab({
 function AgentVersionRow({ nodeId, stats }: { nodeId: string; stats: NodeStats | null }) {
   const latest = state.version?.latest;
   const ver = stats?.agentVersion;
-  const connected = stats?.link === "ws" || stats?.link === "http";
+  const connected = stats?.link === "grpc" || stats?.link === "ws" || stats?.link === "http";
   const outdated = connected && (!ver || isNewerVersion(latest, ver));
   const upgrade = state.upgrades[nodeId];
   return (
@@ -188,7 +196,7 @@ function AgentVersionRow({ nodeId, stats }: { nodeId: string; stats: NodeStats |
         <div className="ov-inline">
           <b className={connected ? "" : "muted"}>{ver ? `v${ver}` : connected ? "旧版本" : "—"}</b>
           <span className={`ver-tag${outdated ? " show" : ""}`}>可升级{latest ? ` → v${latest}` : ""}</span>
-          {(outdated && stats?.link === "ws") || isUpgrading(nodeId) ? (
+          {(outdated && (stats?.link === "grpc" || stats?.link === "ws")) || isUpgrading(nodeId) ? (
             <UpgradeButton
               label="升级"
               req={{ nodeIds: [nodeId] }}

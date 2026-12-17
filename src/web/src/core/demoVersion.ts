@@ -26,7 +26,7 @@ export function demoVersion(mesh: Mesh | null): VersionInfo {
   const outdated = (mesh?.nodes || []).flatMap((n) => {
     const link = demoLink(n);
     if (link === "offline") return [];
-    const version = link === "ws" ? demoAgentVersion(n.id) : "";
+    const version = link === "http" ? "" : demoAgentVersion(n.id);
     if (version && !isNewerVersion(DEMO_LATEST, version)) return [];
     return [{ nodeId: n.id, name: n.name || n.id, version }];
   });

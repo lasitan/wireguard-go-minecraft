@@ -3,7 +3,6 @@ package hub
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"hash/fnv"
 	"net"
@@ -22,7 +21,6 @@ import (
 
 	"golang.zx2c4.com/wireguard/src/core"
 	"golang.zx2c4.com/wireguard/src/core/wire"
-	"golang.zx2c4.com/wireguard/src/update"
 )
 
 const (
@@ -69,7 +67,7 @@ type hubShard struct {
 type agentConn struct {
 	nodeID  string
 	version string // build version from Hello
-	ws      *websocket.Conn
+	link    agentLink
 	send    chan []byte
 	cfg     atomic.Pointer[core.DesiredConfig]
 	cfgSig  chan struct{}
@@ -156,6 +154,19 @@ func (h *Hub) AgentVersion(nodeID string) (string, bool) {
 	return c.version, true
 }
 
+// LinkKind reports the transport a connected agent is using (wire.LinkWS or
+// wire.LinkGRPC) so presence frames can show it.
+func (h *Hub) LinkKind(nodeID string) (uint8, bool) {
+	s := h.shard(nodeID)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	c, ok := s.conns[nodeID]
+	if !ok {
+		return wire.LinkOffline, false
+	}
+	return c.link.kind(), true
+}
+
 // AgentVersions snapshots nodeID -> reported version for every connection.
 func (h *Hub) AgentVersions() map[string]string {
 	out := make(map[string]string)
@@ -177,7 +188,7 @@ func (h *Hub) register(c *agentConn) {
 	s.conns[c.nodeID] = c
 	s.mu.Unlock()
 	if old != nil {
-		fmt.Fprintf(os.Stderr, "lasitan-cluster master: node %s replaced an existing websocket\n", c.nodeID)
+		fmt.Fprintf(os.Stderr, "lasitan-cluster master: node %s replaced an existing connection\n", c.nodeID)
 		old.cancel()
 	}
 }
@@ -276,7 +287,8 @@ func (c *agentConn) enqueue(b []byte) {
 	}
 }
 
-// ServeWS upgrades an agent to the binary long connection.
+// ServeWS upgrades an agent to the binary long connection. gRPC agents arrive
+// through GRPCHandler instead and share everything below this point.
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
@@ -284,74 +296,14 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 	ws.SetReadLimit(wire.MaxFrameBytes)
 	defer ws.CloseNow()
-
-	helloCtx, cancelHello := context.WithTimeout(r.Context(), hubHelloTimeout)
-	node, hello, err := h.readHello(helloCtx, ws)
-	cancelHello()
-	if err != nil {
-		code := wire.ErrCodeProtocol
-		if errors.Is(err, store.ErrUnauthorized) {
-			code = wire.ErrCodeAuth
-		}
-		wctx, wc := context.WithTimeout(context.Background(), hubWriteTimeout)
-		_ = ws.Write(wctx, websocket.MessageBinary, wire.EncodeFrame(wire.TypeError, 0, wire.ErrorMsg{Code: code, Message: err.Error()}.Marshal()))
-		wc()
-		ws.Close(websocket.StatusPolicyViolation, err.Error())
-		return
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	c := &agentConn{
-		nodeID:  node.ID,
-		version: update.Valid(hello.Version),
-		ws:      ws,
-		send:    make(chan []byte, hubSendQueue),
-		cfgSig:  make(chan struct{}, 1),
-		updAck:  make(chan wire.UpdateAck, 1),
-		ctx:     ctx,
-		cancel:  cancel,
-	}
-	now := time.Now()
-	h.register(c)
-	h.stats.MarkConnected(node.ID, now)
-	_ = h.store.TouchLastSeen(node.ID, now)
-	c.lastTouch = now
-	h.RecordPublicIPs(node, hello, r.RemoteAddr)
-
-	ackCtx, ackCancel := context.WithTimeout(ctx, hubWriteTimeout)
-	err = ws.Write(ackCtx, websocket.MessageBinary, c.frame(wire.TypeHelloAck, wire.HelloAck{NodeID: node.ID, StatsIntervalMs: hubStatsIntervalMs}.Marshal()))
-	ackCancel()
-	if err != nil {
-		cancel()
-		if h.unregister(c) {
-			h.stats.MarkDisconnected(node.ID)
-		}
-		return
-	}
-	if d, err := h.store.DesiredForNode(node.ID); err == nil {
-		c.queueConfig(d)
-	}
-
-	h.connChanged()
-	go h.writeLoop(c)
-	h.readLoop(c)
-
-	cancel()
-	if h.unregister(c) {
-		h.stats.MarkDisconnected(node.ID)
-		h.connChanged()
-	}
-	ws.Close(websocket.StatusNormalClosure, "")
+	h.serve(&wsLink{ws: ws}, r.RemoteAddr)
 }
 
-func (h *Hub) readHello(ctx context.Context, ws *websocket.Conn) (core.Node, wire.Hello, error) {
+func (h *Hub) readHello(ctx context.Context, link agentLink) (core.Node, wire.Hello, error) {
 	var hello wire.Hello
-	typ, b, err := ws.Read(ctx)
+	b, err := link.read(ctx)
 	if err != nil {
 		return core.Node{}, hello, err
-	}
-	if typ != websocket.MessageBinary {
-		return core.Node{}, hello, fmt.Errorf("expected binary frame")
 	}
 	f, err := wire.DecodeFrame(b)
 	if err != nil {
@@ -411,13 +363,10 @@ func (h *Hub) RecordPublicIPs(node core.Node, hello wire.Hello, remote string) {
 func (h *Hub) readLoop(c *agentConn) {
 	for {
 		rctx, cancel := context.WithTimeout(c.ctx, hubReadTimeout)
-		typ, b, err := c.ws.Read(rctx)
+		b, err := c.link.read(rctx)
 		cancel()
 		if err != nil {
 			return
-		}
-		if typ != websocket.MessageBinary {
-			continue
 		}
 		f, err := wire.DecodeFrame(b)
 		if err != nil {
@@ -481,7 +430,7 @@ func (h *Hub) writeLoop(c *agentConn) {
 	write := func(b []byte) bool {
 		wctx, cancel := context.WithTimeout(c.ctx, hubWriteTimeout)
 		defer cancel()
-		return c.ws.Write(wctx, websocket.MessageBinary, b) == nil
+		return c.link.write(wctx, b) == nil
 	}
 	for {
 		select {

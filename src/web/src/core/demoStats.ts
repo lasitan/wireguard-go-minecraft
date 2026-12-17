@@ -36,7 +36,7 @@ function waveRate(id: string, role: string, t: number, phase: number): number {
 /** Control link a demo node would use: some clients stay on legacy HTTP polling. */
 export function demoLink(n: Node): LinkKind {
   if (!isOnline(n) || n.disabled) return "offline";
-  return n.role === "server" || hash(n.id) % 4 !== 0 ? "ws" : "http";
+  return n.role === "server" || hash(n.id) % 4 !== 0 ? "grpc" : "http";
 }
 
 type Acc = { at: number; rx: number; tx: number; ips: Map<string, [number, number]>; fwd: Map<string, [number, number]> };
@@ -120,7 +120,7 @@ export function demoNodeStats(mesh: Mesh, id: string): NodeStats {
   return {
     nodeId: id,
     link,
-    agentVersion: link === "ws" ? demoAgentVersion(id) : undefined,
+    agentVersion: link === "http" ? undefined : demoAgentVersion(id),
     lastSeen: n.lastSeen,
     connectedAt: live ? new Date(now - (hash(id) % 86_400) * 1000).toISOString() : undefined,
     rttMs: live ? 18 + (hash(id) % 60) + Math.random() * 4 : undefined,
@@ -167,5 +167,5 @@ export function demoTraffic(mesh: Mesh, id: string, range: TrafficRange): Traffi
       tx: alive ? Math.round(base * 0.6 * step * k * (0.8 + rnd() * 0.4)) : 0,
     });
   }
-  return { range, step, points };
+  return { nodeId: id, range, step, points };
 }

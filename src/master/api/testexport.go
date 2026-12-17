@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"golang.zx2c4.com/wireguard/src/master/hub"
 	"golang.zx2c4.com/wireguard/src/master/stats"
 	"golang.zx2c4.com/wireguard/src/master/store"
 	"golang.zx2c4.com/wireguard/src/update"
@@ -36,6 +37,10 @@ func (s *Server) Store() *store.Store {
 
 func (s *Server) Stats() *stats.StatsService {
 	return s.stats
+}
+
+func (s *Server) Hub() *hub.Hub {
+	return s.hub
 }
 
 func (s *Server) Updates() *update.Checker {

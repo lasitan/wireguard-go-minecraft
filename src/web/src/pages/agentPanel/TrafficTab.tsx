@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import type { IpTraffic, Node, NodeStats, TrafficRange, TrafficSeries } from "../../core/models";
 import { fetchNodeTraffic } from "../../app/NodeActions";
+import { isLive, watchNodeTraffic } from "../../app/LiveSocket";
+import { state } from "../../core/state";
 import { formatBytes } from "../../utils/formatBytes";
 import { formatRate } from "../../utils/formatRate";
 import { AnimatedNumber } from "./AnimatedNumber";
@@ -32,18 +34,23 @@ export function TrafficTab({ node, stats }: { node: Node; stats: NodeStats | nul
 
   useEffect(() => {
     let alive = true;
-    const load = () =>
-      fetchNodeTraffic(node.id, range)
-        .then((s) => {
-          if (!alive) return;
-          setSeries(s);
-          setErr("");
-        })
-        .catch((e: Error) => alive && setErr(e.message));
+    const apply = (s: TrafficSeries) => {
+      if (!alive) return;
+      setSeries(s);
+      setErr("");
+    };
+    // Master pushes the curve while the UI socket is up; HTTP is the fallback
+    // for a dropped socket (and for demo mode).
+    const unwatch = watchNodeTraffic(node.id, range, apply);
+    const load = () => {
+      if (isLive() && !state.demo) return;
+      fetchNodeTraffic(node.id, range).then(apply).catch((e: Error) => alive && setErr(e.message));
+    };
     load();
     const t = window.setInterval(load, SERIES_REFRESH_MS);
     return () => {
       alive = false;
+      unwatch();
       window.clearInterval(t);
     };
   }, [node.id, range]);

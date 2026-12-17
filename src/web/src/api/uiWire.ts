@@ -14,11 +14,13 @@ export const MsgType = {
   UIPresence: 0x47,
   UISubscribe: 0x48,
   UINodeStats: 0x49,
+  UITrafficSub: 0x4a,
+  UITraffic: 0x4b,
 } as const;
 
 export const ErrCodeAuth = 401;
 
-export const Link = { Offline: 0, HTTP: 1, WS: 2 } as const;
+export const Link = { Offline: 0, HTTP: 1, WS: 2, GRPC: 3 } as const;
 
 export type Frame = { type: number; seq: number; payload: Uint8Array };
 
@@ -56,6 +58,16 @@ export function encodeString(s: string): Uint8Array {
   new DataView(b.buffer).setUint16(0, body.length);
   b.set(body, 2);
   return b;
+}
+
+/** UITrafficSub payload: node id then range, both [u16 len][utf-8]. */
+export function encodeTrafficSub(nodeId: string, range: string): Uint8Array {
+  const id = encodeString(nodeId);
+  const rg = encodeString(range);
+  const out = new Uint8Array(id.length + rg.length);
+  out.set(id, 0);
+  out.set(rg, id.length);
+  return out;
 }
 
 class Reader {

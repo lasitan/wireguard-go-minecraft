@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -11,8 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/coder/websocket"
 
 	"golang.zx2c4.com/wireguard/src/core"
 	"golang.zx2c4.com/wireguard/src/core/config"
@@ -33,6 +30,9 @@ const (
 	applyRetryMax      = 30 * time.Second
 )
 
+// wsClient owns the Master control channel. It is transport-agnostic: run
+// prefers gRPC and falls back to the binary WebSocket, and everything below
+// the link works the same on both.
 type wsClient struct {
 	boot    *config.AgentBootstrap
 	dev     *device.Device
@@ -42,8 +42,8 @@ type wsClient struct {
 	seq atomic.Uint32
 	// retrying is the revision retryApply is working on (-1 = none).
 	retrying atomic.Int64
-	// coder/websocket allows one writer; statsLoop and the read loop
-	// (pong / config ack) would otherwise race and abort the socket.
+	// One writer at a time: statsLoop and the read loop (pong / config ack)
+	// would otherwise interleave frames on the same stream.
 	writeMu sync.Mutex
 
 	ipMu  sync.Mutex
@@ -73,74 +73,66 @@ func (c *wsClient) publicIPs() (netip.Addr, netip.Addr) {
 	return c.pubV4, c.pubV6
 }
 
-func (c *wsClient) write(ctx context.Context, ws *websocket.Conn, t wire.MsgType, payload []byte) error {
+func (c *wsClient) write(ctx context.Context, l agentLink, t wire.MsgType, payload []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	wctx, cancel := context.WithTimeout(ctx, wsWriteTimeout)
 	defer cancel()
-	return ws.Write(wctx, websocket.MessageBinary, wire.EncodeFrame(t, c.seq.Add(1), payload))
+	return l.write(wctx, wire.EncodeFrame(t, c.seq.Add(1), payload))
 }
 
-// run holds one WS session. connected reports whether the handshake
-// succeeded, which callers use to choose reconnect vs. HTTP fallback.
+// run holds one control session. gRPC is the default transport; the WebSocket
+// is tried when it fails (pre-2.19 Master, or a proxy without HTTP/2 support).
+// connected reports whether a handshake succeeded, which callers use to choose
+// reconnect vs. HTTP fallback.
 func (c *wsClient) run(ctx context.Context) (connected bool, err error) {
-	v4, v6 := c.publicIPs()
+	transports := []struct {
+		name string
+		dial dialFunc
+	}{
+		{"grpc", c.dialGRPC},
+		{"ws", c.dialWS},
+	}
+	for _, t := range transports {
+		connected, err = c.session(ctx, t.name, t.dial)
+		if connected || ctx.Err() != nil {
+			return connected, err
+		}
+	}
+	return false, err
+}
 
-	dctx, cancel := context.WithTimeout(ctx, wsDialTimeout)
-	ws, _, err := websocket.Dial(dctx, wsURL(c.boot.MasterURL), nil)
-	cancel()
+// dialFunc opens one transport. Both implementations share the handshake and
+// the frame loop below.
+type dialFunc func(context.Context) (agentLink, error)
+
+// session runs the handshake and then the frame loop on one link.
+func (c *wsClient) session(ctx context.Context, transport string, dial dialFunc) (connected bool, err error) {
+	l, ack, err := c.handshake(ctx, dial)
 	if err != nil {
 		return false, err
 	}
-	defer ws.CloseNow()
-	ws.SetReadLimit(wire.MaxFrameBytes)
-
-	if err := c.write(ctx, ws, wire.TypeHello, wire.Hello{Token: c.boot.Key, Version: update.Current(), PublicV4: v4, PublicV6: v6}.Marshal()); err != nil {
-		return false, err
-	}
-	hctx, hcancel := context.WithTimeout(ctx, wsDialTimeout)
-	f, err := readWire(hctx, ws)
-	hcancel()
-	if err != nil {
-		return false, err
-	}
-	switch f.Type {
-	case wire.TypeHelloAck:
-	case wire.TypeError:
-		var em wire.ErrorMsg
-		_ = em.Unmarshal(f.Payload)
-		return false, fmt.Errorf("master rejected: %d %s", em.Code, em.Message)
-	default:
-		return false, fmt.Errorf("unexpected frame %d during handshake", f.Type)
-	}
-	var ack wire.HelloAck
-	if err := ack.Unmarshal(f.Payload); err != nil {
-		return false, err
-	}
-	tick := wsDefaultStatsTick
-	if ack.StatsIntervalMs >= 500 {
-		tick = time.Duration(ack.StatsIntervalMs) * time.Millisecond
-	}
-	fmt.Fprintf(os.Stderr, "lasitan-cluster: master link up (ws, node %s)\n", ack.NodeID)
+	defer l.close()
+	fmt.Fprintf(os.Stderr, "lasitan-cluster: master link up (%s, node %s)\n", transport, ack.NodeID)
 	c.ap.resetSession()
 
 	sctx, scancel := context.WithCancel(ctx)
 	defer scancel()
-	go c.statsLoop(sctx, ws, tick)
+	go c.statsLoop(sctx, l, statsTick(ack))
 	// Tell Master what this machine has before any config arrives, so the nginx
 	// panel can list already-installed mothers.
-	c.writeNginxStatus(sctx, ws, probeNginxStatus())
+	c.writeNginxStatus(sctx, l, probeNginxStatus())
 
 	for {
 		rctx, rcancel := context.WithTimeout(sctx, wsReadTimeout)
-		f, err := readWire(rctx, ws)
+		f, err := readWire(rctx, l)
 		rcancel()
 		if err != nil {
 			return true, err
 		}
 		switch f.Type {
 		case wire.TypePing:
-			if err := c.write(sctx, ws, wire.TypePong, f.Payload); err != nil {
+			if err := c.write(sctx, l, wire.TypePong, f.Payload); err != nil {
 				return true, err
 			}
 		case wire.TypeConfigPush:
@@ -153,14 +145,14 @@ func (c *wsClient) run(ctx context.Context) (connected bool, err error) {
 				if err := c.ap.apply(&desired); err != nil {
 					ack.OK, ack.Error = false, err.Error()
 					fmt.Fprintf(os.Stderr, "lasitan-cluster: %v\n", err)
-					go c.retryApply(sctx, ws, &desired)
+					go c.retryApply(sctx, l, &desired)
 				}
 			}
-			if err := c.write(sctx, ws, wire.TypeConfigAck, ack.Marshal()); err != nil {
+			if err := c.write(sctx, l, wire.TypeConfigAck, ack.Marshal()); err != nil {
 				return true, err
 			}
 			if ack.OK && desired.Nginx != nil {
-				c.writeNginxStatus(sctx, ws, c.ap.nginx.snapshot())
+				c.writeNginxStatus(sctx, l, c.ap.nginx.snapshot())
 			}
 		case wire.TypeUpdate:
 			var cmd wire.UpdateCmd
@@ -173,7 +165,7 @@ func (c *wsClient) run(ctx context.Context) (connected bool, err error) {
 				ack.Message = note
 			}
 			fmt.Fprintf(os.Stderr, "lasitan-cluster: master requested update: ok=%v %s\n", ack.OK, ack.Message)
-			if err := c.write(sctx, ws, wire.TypeUpdateAck, ack.Marshal()); err != nil {
+			if err := c.write(sctx, l, wire.TypeUpdateAck, ack.Marshal()); err != nil {
 				return true, err
 			}
 		case wire.TypeError:
@@ -184,11 +176,58 @@ func (c *wsClient) run(ctx context.Context) (connected bool, err error) {
 	}
 }
 
+// handshake dials one transport and exchanges Hello / HelloAck. A returned
+// link is already authenticated and owned by the caller, who must close it.
+func (c *wsClient) handshake(ctx context.Context, dial dialFunc) (agentLink, wire.HelloAck, error) {
+	var ack wire.HelloAck
+	v4, v6 := c.publicIPs()
+	l, err := dial(ctx)
+	if err != nil {
+		return nil, ack, err
+	}
+	hello := wire.Hello{Token: c.boot.Key, Version: update.Current(), PublicV4: v4, PublicV6: v6}
+	if err := c.write(ctx, l, wire.TypeHello, hello.Marshal()); err != nil {
+		l.close()
+		return nil, ack, err
+	}
+	hctx, hcancel := context.WithTimeout(ctx, wsDialTimeout)
+	f, err := readWire(hctx, l)
+	hcancel()
+	if err != nil {
+		l.close()
+		return nil, ack, err
+	}
+	switch f.Type {
+	case wire.TypeHelloAck:
+	case wire.TypeError:
+		var em wire.ErrorMsg
+		_ = em.Unmarshal(f.Payload)
+		l.close()
+		return nil, ack, fmt.Errorf("master rejected: %d %s", em.Code, em.Message)
+	default:
+		l.close()
+		return nil, ack, fmt.Errorf("unexpected frame %d during handshake", f.Type)
+	}
+	if err := ack.Unmarshal(f.Payload); err != nil {
+		l.close()
+		return nil, ack, err
+	}
+	return l, ack, nil
+}
+
+// statsTick is how often Master wants stats frames on this session.
+func statsTick(a wire.HelloAck) time.Duration {
+	if a.StatsIntervalMs >= 500 {
+		return time.Duration(a.StatsIntervalMs) * time.Millisecond
+	}
+	return wsDefaultStatsTick
+}
+
 // retryApply keeps re-applying a pushed revision that failed (e.g. the OS
 // refused the new interface address) until it sticks, a newer revision
 // supersedes it, or the session ends. Master only pushes on change, so
 // without this the node would sit on its old address indefinitely.
-func (c *wsClient) retryApply(ctx context.Context, ws *websocket.Conn, d *core.DesiredConfig) {
+func (c *wsClient) retryApply(ctx context.Context, l agentLink, d *core.DesiredConfig) {
 	rev := int64(d.Revision)
 	if c.retrying.Swap(rev) == rev {
 		return
@@ -206,7 +245,7 @@ func (c *wsClient) retryApply(ctx context.Context, ws *websocket.Conn, d *core.D
 		if err == nil {
 			if c.ap.revision() == d.Revision {
 				ack := wire.ConfigAck{OK: true, Revision: uint32(d.Revision)}
-				_ = c.write(ctx, ws, wire.TypeConfigAck, ack.Marshal())
+				_ = c.write(ctx, l, wire.TypeConfigAck, ack.Marshal())
 			}
 			return
 		}
@@ -217,20 +256,17 @@ func (c *wsClient) retryApply(ctx context.Context, ws *websocket.Conn, d *core.D
 	}
 }
 
-func readWire(ctx context.Context, ws *websocket.Conn) (wire.Frame, error) {
-	typ, b, err := ws.Read(ctx)
+func readWire(ctx context.Context, l agentLink) (wire.Frame, error) {
+	b, err := l.read(ctx)
 	if err != nil {
 		return wire.Frame{}, err
-	}
-	if typ != websocket.MessageBinary {
-		return wire.Frame{}, errors.New("non-binary frame")
 	}
 	return wire.DecodeFrame(b)
 }
 
 // writeNginxStatus reports the managed nginx state; status is advisory so a
 // write failure only loses a UI refresh, never the tunnel.
-func (c *wsClient) writeNginxStatus(ctx context.Context, ws *websocket.Conn, st core.NginxStatus) {
+func (c *wsClient) writeNginxStatus(ctx context.Context, l agentLink, st core.NginxStatus) {
 	if st.UpdatedAt.IsZero() {
 		st.UpdatedAt = time.Now().UTC()
 	}
@@ -238,16 +274,16 @@ func (c *wsClient) writeNginxStatus(ctx context.Context, ws *websocket.Conn, st 
 	if err != nil {
 		return
 	}
-	_ = c.write(ctx, ws, wire.TypeNginxStatus, b)
+	_ = c.write(ctx, l, wire.TypeNginxStatus, b)
 }
 
-func (c *wsClient) statsLoop(ctx context.Context, ws *websocket.Conn, every time.Duration) {
+func (c *wsClient) statsLoop(ctx context.Context, l agentLink, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		if err := c.write(ctx, ws, wire.TypeStats, c.collect().Marshal()); err != nil {
+		if err := c.write(ctx, l, wire.TypeStats, c.collect().Marshal()); err != nil {
 			if ctx.Err() == nil {
-				ws.CloseNow()
+				l.close()
 			}
 			return
 		}

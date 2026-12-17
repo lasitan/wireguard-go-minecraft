@@ -15,6 +15,11 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/h2c"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/keepalive"
+
 	"golang.zx2c4.com/wireguard/src/master/geoip"
 	"golang.zx2c4.com/wireguard/src/master/hub"
 	"golang.zx2c4.com/wireguard/src/master/pathsel"
@@ -25,6 +30,7 @@ import (
 
 	"golang.zx2c4.com/wireguard/src/core"
 	"golang.zx2c4.com/wireguard/src/core/config"
+	"golang.zx2c4.com/wireguard/src/core/grpclink"
 	"golang.zx2c4.com/wireguard/src/update"
 )
 
@@ -41,6 +47,7 @@ type Server struct {
 	paths      *pathsel.Selector
 	relay      *relay.Service
 	ui         *uiHub
+	grpc       *grpc.Server
 
 	httpGeoAt sync.Map // nodeID -> time.Time of last legacy-agent IP observation
 }
@@ -87,6 +94,12 @@ func NewServer(cfg config.MasterConfig) (*Server, error) {
 		relay:      relaySvc,
 	}
 	s.ui = newUIHub(s)
+	// The agent control channel is also served over gRPC on the very same
+	// listener (h2c / ALPN), so no extra port or firewall rule is needed.
+	s.grpc = grpclink.NewServer(agentHub.GRPCHandler(),
+		grpc.KeepaliveParams(keepalive.ServerParameters{Time: 30 * time.Second, Timeout: 10 * time.Second}),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 10 * time.Second, PermitWithoutStream: true}),
+	)
 	relaySvc.OnHostChange = func() {
 		agentHub.PushAll()
 		s.ui.meshChanged()
@@ -149,7 +162,20 @@ func (s *Server) Handler() http.Handler {
 		}
 		fileServer.ServeHTTP(w, r)
 	})
-	return mux
+	return grpcMux(s.grpc, mux)
+}
+
+// grpcMux routes gRPC calls to the control service and everything else to the
+// REST mux. Both share one listener: agents reach the same host:port whether
+// they speak gRPC or HTTP.
+func grpcMux(gs *grpc.Server, rest http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if gs != nil && r.ProtoMajor == 2 && strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc") {
+			gs.ServeHTTP(w, r)
+			return
+		}
+		rest.ServeHTTP(w, r)
+	})
 }
 
 // pushAll re-pushes every agent after a mesh edit and re-evaluates gateways
@@ -172,9 +198,11 @@ func (s *Server) ListenAndServe() error {
 	go s.ui.run(stop)
 	fmt.Fprintf(os.Stderr, "lasitan-cluster master: listening on %s (data %s)\n", s.cfg.Listen, s.cfg.DataDir)
 	if s.cfg.TLSCert != "" && s.cfg.TLSKey != "" {
+		// TLS listeners negotiate h2 through ALPN, so gRPC works unchanged.
 		return http.ListenAndServeTLS(s.cfg.Listen, s.cfg.TLSCert, s.cfg.TLSKey, h)
 	}
-	return http.ListenAndServe(s.cfg.Listen, h)
+	// Plain HTTP needs h2c to accept gRPC (prior-knowledge HTTP/2).
+	return http.ListenAndServe(s.cfg.Listen, h2c.NewHandler(h, &http2.Server{}))
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {

@@ -20,7 +20,7 @@ type TabId = (typeof TABS)[number]["id"];
 
 const TAB_FADE_MS = 140;
 
-const LINK_LABEL = { ws: "长连接", http: "HTTP 轮询", offline: "离线" } as const;
+const LINK_LABEL = { grpc: "gRPC 长连接", ws: "WebSocket 长连接", http: "HTTP 轮询", offline: "离线" } as const;
 
 export function AgentPanel({ node, conflict }: { node: Node; conflict: boolean }) {
   const [tab, setTab] = useState<TabId>("overview");

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeFrame, decodePresence, encodeFrame, encodeString, Link, MsgType } from "./uiWire";
+import { decodeFrame, decodePresence, encodeFrame, encodeString, encodeTrafficSub, Link, MsgType } from "./uiWire";
 
 function presencePayload(): Uint8Array {
   // Same layout Go's wire.Presence.Marshal writes.
@@ -45,5 +45,12 @@ describe("uiWire", () => {
   it("rejects truncated presence", () => {
     const b = presencePayload();
     expect(() => decodePresence(b.subarray(0, b.length - 1))).toThrow();
+  });
+
+  it("encodes the traffic subscription as two length-prefixed strings", () => {
+    expect(Array.from(encodeTrafficSub("ab", "1h"))).toEqual([0, 2, 97, 98, 0, 2, 49, 104]);
+    const frame = decodeFrame(encodeFrame(MsgType.UITrafficSub, 1, encodeTrafficSub("", "24h")).slice().buffer);
+    expect(frame.type).toBe(MsgType.UITrafficSub);
+    expect(Array.from(frame.payload)).toEqual([0, 0, 0, 3, 50, 52, 104]);
   });
 });

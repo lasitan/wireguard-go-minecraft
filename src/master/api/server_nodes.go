@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -183,6 +184,9 @@ func (s *Server) handleNodeStats(w http.ResponseWriter, r *http.Request) {
 // nodeLink reports how a node currently talks to Master.
 func (s *Server) nodeLink(n *core.Node, now time.Time) (uint8, string) {
 	if ver, ok := s.hub.AgentVersion(n.ID); ok {
+		if kind, connected := s.hub.LinkKind(n.ID); connected {
+			return kind, ver
+		}
 		return wire.LinkWS, ver
 	}
 	if !n.LastSeen.IsZero() && now.Sub(n.LastSeen) < httpOnlineWindow {
@@ -191,7 +195,12 @@ func (s *Server) nodeLink(n *core.Node, now time.Time) (uint8, string) {
 	return wire.LinkOffline, ""
 }
 
-var linkNames = map[uint8]string{wire.LinkOffline: "offline", wire.LinkHTTP: "http", wire.LinkWS: "ws"}
+var linkNames = map[uint8]string{
+	wire.LinkOffline: "offline",
+	wire.LinkHTTP:    "http",
+	wire.LinkWS:      "ws",
+	wire.LinkGRPC:    "grpc",
+}
 
 func (s *Server) nodeStats(id string) (nodeStatsView, bool) {
 	m := s.store.Snapshot()
@@ -292,21 +301,41 @@ func (s *Server) handleNodeTraffic(w http.ResponseWriter, r *http.Request) {
 	if rng == "" {
 		rng = "1h"
 	}
+	v, err := s.trafficSeries(id, rng)
+	if err != nil {
+		if _, bad := trafficRanges[rng]; !bad {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// trafficSeries is the payload shared by the HTTP endpoint and the pushed
+// WS frame, so both render the exact same curve.
+type trafficSeries struct {
+	NodeID string               `json:"nodeId"`
+	Range  string               `json:"range"`
+	Step   int                  `json:"step"`
+	Points []store.TrafficPoint `json:"points"`
+}
+
+func (s *Server) trafficSeries(id, rng string) (*trafficSeries, error) {
 	spec, ok := trafficRanges[rng]
 	if !ok {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "range must be 1h, 24h, 7d or 30d"})
-		return
+		return nil, fmt.Errorf("range must be 1h, 24h, 7d or 30d")
 	}
 	pts, err := s.store.TrafficSeries(id, time.Now().Add(-spec.span), spec.hourly)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
+		return nil, err
 	}
 	step := 60
 	if spec.hourly {
 		step = 3600
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"range": rng, "step": step, "points": pts})
+	return &trafficSeries{NodeID: id, Range: rng, Step: step, Points: pts}, nil
 }
 
 const httpAgentGeoEvery = 30 * time.Minute

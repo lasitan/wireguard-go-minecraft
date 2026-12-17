@@ -108,6 +108,30 @@
 
 ---
 
+## 控制通道（2026-12-18，v2.19.0）
+
+### ✅ 卡片 ↔ 母卡增加 gRPC，默认使用 gRPC
+
+- 新增 `src/core/grpclink`：手写 `grpc.ServiceDesc`（`lasitan.cluster.Link/Channel` 双向流），
+  载荷复用既有 `wire.EncodeFrame` 帧，**不引入 protoc / codegen**；消息体是 `wrapperspb.BytesValue`
+- 端口复用：母卡 `api.grpcMux` 判断 `ProtoMajor==2 && Content-Type: application/grpc`，
+  明文用 `h2c` 包装、TLS 用 ALPN，gRPC 与 REST/UI 共用同一个 `listen`，不需要新端口与防火墙规则
+- 会话层抽离：`hub.agentLink`（`wsLink` / `grpcLink`）与 `agent.agentLink`（`wsAgentLink` / `grpcAgentLink`），
+  `hub.serve` 与 `wsClient.session` 只认接口，gRPC 与 WS 走同一条代码路径
+- 顺序：`ConfigLoop` 每轮 gRPC → WS → HTTP 轮询（1 分钟窗口）→ 指数退避；老母卡无该服务时自动降级 WS
+- 观测：`wire.LinkGRPC = 3`，presence 帧与 `/api/nodes/stats` 的 `link` 显示 `grpc`，面板徽标/概览也随之更新
+- 细节与验证命令见 `docs/transport.md`
+
+### ✅ 前端流式数据改走 WS，HTTP 只作兜底
+
+- 新增 `UITrafficSub (0x4A)` / `UITraffic (0x4B)`：浏览器订阅「节点 + 区间」，母卡订阅后立即推一次，
+  之后每 15s 推（`uiTrafficEvery`，曲线最细粒度 1 分钟，无需更快）
+- `pages/agentPanel/TrafficTab.tsx` 改为 `watchNodeTraffic` 推送优先，`isLive()` 为假或 demo 模式才 30s 轮询 HTTP
+- 断线重连由 `UIHelloAck` 自动重放 `UISubscribe` 与 `UITrafficSub`，面板不需要自己重订
+- 其余推送（mesh/meta/version/presence/nodeStats）此前已是 WS 优先，`Session.refresh` / `useNodeStats` 保留 HTTP 兜底
+
+---
+
 ## 待补
 
 - 【位置待指定】网络组数据是否要同步到 Master（多端一致），当前仅本地按指纹保存

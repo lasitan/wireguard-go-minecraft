@@ -24,6 +24,9 @@ const (
 	uiReadTimeout   = 60 * time.Second
 	uiTickEvery     = 2 * time.Second
 	uiFlushDebounce = 120 * time.Millisecond
+	// uiTrafficEvery throttles pushed traffic curves: their finest bucket is
+	// one minute, so a 15s cadence is already fresher than the data.
+	uiTrafficEvery = 15 * time.Second
 )
 
 const (
@@ -53,6 +56,10 @@ type uiConn struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	sub    atomic.Pointer[string]
+	// traffic is the node + range whose curve this browser keeps open;
+	// trafficAt is the last push (unix nanos) so ticks stay throttled.
+	traffic   atomic.Pointer[wire.UITrafficSub]
+	trafficAt atomic.Int64
 }
 
 func newUIHub(s *Server) *uiHub {
@@ -147,6 +154,7 @@ func (u *uiHub) periodic() {
 	u.broadcastMeshIfChanged(m)
 	u.broadcast(u.presenceFrame(m))
 	u.pushSubscribedStats()
+	u.pushSubscribedTraffic()
 }
 
 func (u *uiHub) broadcastMeshIfChanged(m core.Mesh) {
@@ -228,6 +236,56 @@ func (u *uiHub) nodeStatsFrame(id string) []byte {
 		return nil
 	}
 	return jsonFrame(wire.TypeUINodeStats, v)
+}
+
+// pushSubscribedTraffic sends each browser its open curve, at most once per
+// uiTrafficEvery. Building one frame per (node, range) pair keeps the cost
+// proportional to distinct panels, not to open tabs.
+func (u *uiHub) pushSubscribedTraffic() {
+	u.mu.Lock()
+	subs := make(map[*uiConn]wire.UITrafficSub, len(u.conns))
+	for c := range u.conns {
+		if s := c.traffic.Load(); s != nil && s.NodeID != "" {
+			subs[c] = *s
+		}
+	}
+	u.mu.Unlock()
+	if len(subs) == 0 {
+		return
+	}
+	now := time.Now()
+	frames := map[string][]byte{}
+	for c, s := range subs {
+		if !c.trafficDue(now) {
+			continue
+		}
+		key := s.NodeID + "\x00" + s.Range
+		b, ok := frames[key]
+		if !ok {
+			b = u.trafficFrame(s.NodeID, s.Range)
+			frames[key] = b
+		}
+		if b != nil {
+			c.enqueue(b)
+		}
+	}
+}
+
+func (c *uiConn) trafficDue(now time.Time) bool {
+	last := c.trafficAt.Load()
+	if last != 0 && now.UnixNano()-last < int64(uiTrafficEvery) {
+		return false
+	}
+	c.trafficAt.Store(now.UnixNano())
+	return true
+}
+
+func (u *uiHub) trafficFrame(id, rng string) []byte {
+	v, err := u.s.trafficSeries(id, rng)
+	if err != nil {
+		return nil
+	}
+	return jsonFrame(wire.TypeUITraffic, v)
 }
 
 func (u *uiHub) presenceFrame(m core.Mesh) []byte {
@@ -359,6 +417,18 @@ func (u *uiHub) readLoop(c *uiConn) {
 			c.sub.Store(&s.NodeID)
 			if s.NodeID != "" {
 				if fb := u.nodeStatsFrame(s.NodeID); fb != nil {
+					c.enqueue(fb)
+				}
+			}
+		case wire.TypeUITrafficSub:
+			var s wire.UITrafficSub
+			if s.Unmarshal(f.Payload) != nil {
+				return
+			}
+			c.traffic.Store(&s)
+			if s.NodeID != "" {
+				if fb := u.trafficFrame(s.NodeID, s.Range); fb != nil {
+					c.trafficAt.Store(time.Now().UnixNano())
 					c.enqueue(fb)
 				}
 			}

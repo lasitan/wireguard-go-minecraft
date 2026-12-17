@@ -115,7 +115,7 @@ async function watchMaster(s: UpgradeStatus) {
 async function watchAgent(id: string, s: UpgradeStatus): Promise<boolean> {
   try {
     const st = await GetNodeStats(id);
-    if (st.link !== "ws") {
+    if (st.link !== "grpc" && st.link !== "ws") {
       setStatus(id, { message: "Agent 重启中…" });
       return false;
     }

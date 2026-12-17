@@ -129,8 +129,8 @@ const (
 )
 
 // ConfigLoop keeps the agent in sync with Master. It prefers the binary
-// WebSocket long connection (config push + stats) and falls back to HTTP
-// polling while the WS endpoint is unreachable.
+// long connection (gRPC first, WebSocket second: config push + stats) and
+// falls back to HTTP polling while neither endpoint is reachable.
 func ConfigLoop(
 	dev *device.Device,
 	logger *device.Logger,
@@ -178,7 +178,7 @@ func ConfigLoop(
 			backoff = wsBackoffMin
 			fmt.Fprintf(os.Stderr, "lasitan-cluster: master link lost: %v; reconnecting\n", err)
 		} else {
-			fmt.Fprintf(os.Stderr, "lasitan-cluster: master ws unavailable (%v); HTTP polling for %s\n", err, httpFallbackWindow)
+			fmt.Fprintf(os.Stderr, "lasitan-cluster: master link unavailable (%v); HTTP polling for %s\n", err, httpFallbackWindow)
 			pollHTTP(ctx, boot, ap, logger, httpFallbackWindow)
 		}
 		if !sleepCtx(ctx, jitter(backoff)) {

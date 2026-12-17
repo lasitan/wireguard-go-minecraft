@@ -5,11 +5,12 @@ import {
   decodePresence,
   encodeFrame,
   encodeString,
+  encodeTrafficSub,
   ErrCodeAuth,
   MsgType,
   type Presence,
 } from "../api/uiWire";
-import type { Mesh, Meta, NodeStats, VersionInfo } from "../core/models";
+import type { Mesh, Meta, NodeStats, TrafficSeries, VersionInfo } from "../core/models";
 import { notify, state } from "../core/state";
 import { isOnline } from "../utils/isOnline";
 
@@ -30,6 +31,9 @@ let pingTimer: number | null = null;
 let seq = 0;
 let subscribed = "";
 const statsWatchers = new Map<string, Set<(s: NodeStats) => void>>();
+const trafficWatchers = new Map<string, Set<(s: TrafficSeries) => void>>();
+let trafficSub: { nodeId: string; range: string } | null = null;
+let activeTrafficKey = "";
 
 /** True while the push channel is up; HTTP polls stand down meanwhile. */
 export function isLive(): boolean {
@@ -68,6 +72,46 @@ export function watchNodeStats(id: string, fn: (s: NodeStats) => void): () => vo
 function syncSubscription(id: string) {
   subscribed = id;
   send(MsgType.UISubscribe, encodeString(id));
+}
+
+/**
+ * Receive the pushed traffic curve for one node + range while the returned
+ * disposer is not called. Master throttles pushes itself, so the panel needs no
+ * timer while the socket is up.
+ */
+export function watchNodeTraffic(
+  nodeId: string,
+  range: string,
+  fn: (s: TrafficSeries) => void,
+): () => void {
+  const key = trafficKey(nodeId, range);
+  let set = trafficWatchers.get(key);
+  if (!set) trafficWatchers.set(key, (set = new Set()));
+  set.add(fn);
+  activateTraffic(key);
+  return () => {
+    set!.delete(fn);
+    if (!set!.size) trafficWatchers.delete(key);
+    if (activeTrafficKey !== key) return;
+    const next = trafficWatchers.keys().next().value;
+    if (next === undefined) syncTrafficSub(null);
+    else activateTraffic(next);
+  };
+}
+
+function trafficKey(nodeId: string, range: string): string {
+  return `${nodeId}\u0000${range}`;
+}
+
+function activateTraffic(key: string) {
+  activeTrafficKey = key;
+  const at = key.indexOf("\u0000");
+  syncTrafficSub({ nodeId: key.slice(0, at), range: key.slice(at + 1) });
+}
+
+function syncTrafficSub(sub: { nodeId: string; range: string } | null) {
+  trafficSub = sub;
+  send(MsgType.UITrafficSub, encodeTrafficSub(sub?.nodeId ?? "", sub?.range ?? ""));
 }
 
 function send(type: number, payload?: Uint8Array) {
@@ -120,6 +164,7 @@ function onFrame(buf: ArrayBuffer) {
       retryMs = RETRY_MIN_MS;
       setLive(true);
       if (subscribed) syncSubscription(subscribed);
+      if (trafficSub) syncTrafficSub(trafficSub);
       return;
     case MsgType.UIError: {
       const e = decodeError(f.payload);
@@ -147,6 +192,11 @@ function onFrame(buf: ArrayBuffer) {
     case MsgType.UINodeStats: {
       const st = decodeJSON<NodeStats>(f.payload);
       statsWatchers.get(st.nodeId)?.forEach((fn) => fn(st));
+      return;
+    }
+    case MsgType.UITraffic: {
+      const s = decodeJSON<TrafficSeries>(f.payload);
+      trafficWatchers.get(trafficKey(s.nodeId, s.range))?.forEach((fn) => fn(s));
       return;
     }
   }

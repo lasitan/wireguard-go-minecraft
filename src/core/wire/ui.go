@@ -18,6 +18,10 @@ const (
 	TypeUIPresence  MsgType = 0x47 // Master -> UI: Presence
 	TypeUISubscribe MsgType = 0x48 // UI -> Master: UISubscribe
 	TypeUINodeStats MsgType = 0x49 // Master -> UI: JSON node stats view
+	// Streaming traffic series: the browser subscribes to one node + range and
+	// Master pushes the curve, so the panel stops re-requesting it over HTTP.
+	TypeUITrafficSub MsgType = 0x4A // UI -> Master: UITrafficSub
+	TypeUITraffic    MsgType = 0x4B // Master -> UI: JSON traffic series
 )
 
 // MaxPresenceNodes bounds a Presence frame.
@@ -73,11 +77,33 @@ func (s *UISubscribe) Unmarshal(b []byte) error {
 	return r.err
 }
 
+// UITrafficSub asks for one node's traffic curve over a range (1h/24h/7d/30d);
+// an empty NodeID unsubscribes.
+type UITrafficSub struct {
+	NodeID string
+	Range  string
+}
+
+func (s UITrafficSub) Marshal() []byte {
+	w := writer{}
+	w.str(s.NodeID)
+	w.str(s.Range)
+	return w.b
+}
+
+func (s *UITrafficSub) Unmarshal(b []byte) error {
+	r := reader{b: b}
+	s.NodeID = r.str()
+	s.Range = r.str()
+	return r.err
+}
+
 // Link states in a Presence entry.
 const (
 	LinkOffline uint8 = 0
 	LinkHTTP    uint8 = 1
 	LinkWS      uint8 = 2
+	LinkGRPC    uint8 = 3
 )
 
 type PresenceNode struct {
