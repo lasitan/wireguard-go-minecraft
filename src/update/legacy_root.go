@@ -24,13 +24,13 @@ const legacyRootDir = "/root"
 // Installed binaries are never matched: only temporary downloads and their
 // staging copies are.
 var legacyRootPatterns = []string{
-	".lasitan-update-*",          // Download() 的临时文件
-	"lasitan-cluster_*.deb",      // deb 资产（lasitan-cluster_2.16.0-1_amd64.deb）
-	"lasitan-cluster-*.deb",      // 手工重命名的 deb
-	"lasitan-cluster-linux-*",    // 独立二进制资产
+	".lasitan-update-*",       // Download() 的临时文件
+	"lasitan-cluster_*.deb",   // deb 资产（lasitan-cluster_2.16.0-1_amd64.deb）
+	"lasitan-cluster-*.deb",   // 手工重命名的 deb
+	"lasitan-cluster-linux-*", // 独立二进制资产
 	"lasitan-cluster-windows10-*",
-	"lasitan-cluster.new",        // InstallBinary 的暂存文件
-	"lasitan-cluster.old",        // ReplaceExecutable 留在旧目录的副本
+	"lasitan-cluster.new", // InstallBinary 的暂存文件
+	"lasitan-cluster.old", // ReplaceExecutable 留在旧目录的副本
 }
 
 // CleanupLegacyRoot removes update leftovers from /root. Installed binaries
