@@ -2,6 +2,8 @@ package agent
 
 import (
 	"bytes"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"os"
 	"os/exec"
@@ -50,6 +52,13 @@ func (m *nginxManager) reconcile(d *core.DesiredNginx) error {
 		m.status.UpdatedAt = now
 		return err
 	}
+	// Certificates first: auto-TLS sites cannot pass `nginx -t` without them.
+	// This also renews on every sync once a certificate enters its window.
+	var certs []core.NginxCertReport
+	certChanged := false
+	if len(d.AcmeDomains) > 0 {
+		certs, certChanged = newAcmeIssuer(d.Acme).ensure(d.AcmeDomains, d.Acme != nil && d.Acme.Enabled)
+	}
 	if !installed {
 		if err := installNginx(); err != nil {
 			m.status = core.NginxStatus{Installed: false, Error: "install: " + err.Error(), UpdatedAt: now}
@@ -63,21 +72,21 @@ func (m *nginxManager) reconcile(d *core.DesiredNginx) error {
 		}
 	}
 	running := pidRunning()
-	if d.Hash != "" && d.Hash == m.hash && running {
-		m.status = core.NginxStatus{Installed: true, Version: version, Running: true, Managed: true, AppliedHash: d.Hash, UpdatedAt: now}
+	if d.Hash != "" && d.Hash == m.hash && running && !certChanged {
+		m.status = core.NginxStatus{Installed: true, Version: version, Running: true, Managed: true, AppliedHash: d.Hash, Certs: certs, UpdatedAt: now}
 		return nil
 	}
 
 	if err := m.writeTree(d); err != nil {
-		m.status = core.NginxStatus{Installed: installed, Version: version, Running: running, Managed: true, AppliedHash: m.hash, Error: err.Error(), UpdatedAt: now}
+		m.status = core.NginxStatus{Installed: installed, Version: version, Running: running, Managed: true, AppliedHash: m.hash, Certs: certs, Error: err.Error(), UpdatedAt: now}
 		return err
 	}
 	if err := reloadOrStart(running); err != nil {
-		m.status = core.NginxStatus{Installed: installed, Version: version, Running: pidRunning(), Managed: true, AppliedHash: m.hash, Error: err.Error(), UpdatedAt: now}
+		m.status = core.NginxStatus{Installed: installed, Version: version, Running: pidRunning(), Managed: true, AppliedHash: m.hash, Certs: certs, Error: err.Error(), UpdatedAt: now}
 		return err
 	}
 	m.hash = d.Hash
-	m.status = core.NginxStatus{Installed: true, Version: version, Running: true, Managed: true, AppliedHash: d.Hash, UpdatedAt: now}
+	m.status = core.NginxStatus{Installed: true, Version: version, Running: true, Managed: true, AppliedHash: d.Hash, Certs: certs, UpdatedAt: now}
 	fmt.Fprintf(os.Stderr, "lasitan-cluster: nginx reconciled (%d files, hash %s)\n", len(d.Files), d.Hash)
 	return nil
 }
@@ -122,6 +131,9 @@ func (m *nginxManager) writeTree(d *core.DesiredNginx) error {
 	if err := os.MkdirAll(core.NginxLogDir, 0750); err != nil {
 		return err
 	}
+	if err := os.MkdirAll(filepath.Join(tmp, "acme", ".well-known", "acme-challenge"), 0755); err != nil {
+		return err
+	}
 	for path, body := range d.Files {
 		rel, ok := strings.CutPrefix(path, core.NginxDir+"/")
 		if !ok {
@@ -142,6 +154,11 @@ func (m *nginxManager) writeTree(d *core.DesiredNginx) error {
 		if err := os.WriteFile(filepath.Join(tmp, "certs", safeName(c.ID)+".key"), []byte(c.KeyPEM), 0600); err != nil {
 			return err
 		}
+	}
+	// ACME certificates are issued on this card, not shipped by Master; keep
+	// them (and their private keys) across a tree rewrite.
+	if err := copyAcmeCerts(tmp); err != nil {
+		return err
 	}
 	_ = os.RemoveAll(bak)
 	if fileExists(core.NginxDir) {
@@ -294,8 +311,46 @@ func probeNginxStatus() core.NginxStatus {
 		Version:   version,
 		Running:   pidRunning(),
 		Managed:   fileExists(core.NginxConf),
+		Certs:     diskAcmeCerts(),
 		UpdatedAt: time.Now().UTC(),
 	}
+}
+
+// diskAcmeCerts lists the ACME certificates already on this card. Sent on
+// connect so Master's certificate library repopulates without waiting for a
+// config push.
+func diskAcmeCerts() []core.NginxCertReport {
+	dir := filepath.Join(core.NginxCertsDir, "acme")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []core.NginxCertReport
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".crt") {
+			continue
+		}
+		base := strings.TrimSuffix(name, ".crt")
+		certPEM, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		rep := core.NginxCertReport{CertPEM: string(certPEM), Domains: []string{base}}
+		if keyPEM, err := os.ReadFile(filepath.Join(dir, base+".key")); err == nil {
+			rep.KeyPEM = string(keyPEM)
+		}
+		if block, _ := pem.Decode(certPEM); block != nil {
+			if cert, err := x509.ParseCertificate(block.Bytes); err == nil {
+				rep.NotAfter = cert.NotAfter.UTC()
+				if len(cert.DNSNames) > 0 {
+					rep.Domains = cert.DNSNames
+				}
+			}
+		}
+		out = append(out, rep)
+	}
+	return out
 }
 
 // pidRunning reads our pid file and checks the process is alive.

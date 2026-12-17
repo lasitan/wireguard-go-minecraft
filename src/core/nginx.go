@@ -27,6 +27,9 @@ const (
 	NginxCertsDir = NginxDir + "/certs"
 	NginxLogDir   = "/var/log/lasitan-nginx"
 	NginxPID      = "/run/lasitan-nginx.pid"
+	// NginxAcmeWebroot holds the HTTP-01 challenge files the ACME client writes
+	// and the managed nginx serves under /.well-known/acme-challenge/.
+	NginxAcmeWebroot = NginxDir + "/acme"
 )
 
 // NginxConfig is what an admin edits for one mother card.
@@ -63,10 +66,38 @@ type NginxListen struct {
 	HTTP2 bool `json:"http2,omitempty"`
 }
 
-// NginxTLS selects a certificate from Master's certificate library.
+// NginxTLS selects a certificate for a site: either an entry of Master's
+// certificate library (CertID) or, when Auto is set, a certificate the card
+// obtains and renews itself through the built-in ACME client.
 type NginxTLS struct {
-	CertID    string `json:"certId"`
+	CertID string `json:"certId"`
+	// Auto means "issue and renew on the card via ACME HTTP-01". The library
+	// only mirrors the result, so the admin never pastes PEM by hand.
+	Auto      bool   `json:"auto,omitempty"`
 	Protocols string `json:"protocols,omitempty"` // default TLSv1.2 TLSv1.3
+}
+
+// NginxAcme is the global ACME policy pushed down with every desired nginx
+// spec, so a card can issue certificates on its own without extra config.
+type NginxAcme struct {
+	Enabled         bool   `json:"enabled"`
+	Email           string `json:"email,omitempty"`
+	DirectoryURL    string `json:"directoryUrl,omitempty"`
+	RenewBeforeDays int    `json:"renewBeforeDays,omitempty"`
+}
+
+// NginxAcmeRequest asks one card to hold a valid certificate for Domains.
+// Domains[0] is the primary name and names the files on disk.
+type NginxAcmeRequest struct {
+	SiteID  string   `json:"siteId"`
+	Domains []string `json:"domains"`
+}
+
+// AcmeCertBase is the on-disk path prefix (without .crt/.key) for an
+// auto-managed certificate. Master renders config against it and the agent
+// writes there, so both sides must use this function.
+func AcmeCertBase(domain string) string {
+	return NginxCertsDir + "/acme/" + sanitize(domain, 253)
 }
 
 // NginxWS maps to proxy_* websocket plumbing. nginx cannot compress websocket
@@ -118,7 +149,10 @@ type NginxLocation struct {
 	HTTP *NginxHTTP `json:"http,omitempty"`
 }
 
-// NginxCert is one entry of Master's certificate library.
+// NginxCert is one entry of Master's certificate library. Entries are never
+// pasted by hand: they either mirror a card's ACME certificate (Source=acme)
+// or a certificate imported before the library became read-only (Source=manual,
+// legacy rows kept so existing configs keep working).
 type NginxCert struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
@@ -126,6 +160,12 @@ type NginxCert struct {
 	KeyPEM    string    `json:"keyPem,omitempty"`
 	NotAfter  time.Time `json:"notAfter,omitempty"`
 	CreatedAt time.Time `json:"createdAt,omitempty"`
+	// Domains is the SAN set the entry covers; used to dedupe renewals.
+	Domains []string `json:"domains,omitempty"`
+	// Source: "acme" (auto) | "manual" (legacy import, no renewal).
+	Source string `json:"source,omitempty"`
+	// NodeID is the card that holds the private key for ACME entries.
+	NodeID string `json:"nodeId,omitempty"`
 }
 
 // Public drops the PEM bodies for list responses.
@@ -135,7 +175,7 @@ func (c NginxCert) Public() NginxCert {
 	return c
 }
 
-// DesiredNginx is the rendered nginx spec pushed to one mother.
+// DesiredNginx is the rendered nginx spec pushed to one card.
 type DesiredNginx struct {
 	Enabled bool `json:"enabled"`
 	// Hash lets the agent skip work when nothing changed.
@@ -143,6 +183,10 @@ type DesiredNginx struct {
 	Files map[string]string `json:"files,omitempty"`
 	// Certs carry the PEMs the generated config references.
 	Certs []DesiredNginxCert `json:"certs,omitempty"`
+	// Acme is the policy for certificates the card issues itself.
+	Acme *NginxAcme `json:"acme,omitempty"`
+	// AcmeDomains lists the auto-TLS sites that need a live certificate.
+	AcmeDomains []NginxAcmeRequest `json:"acmeDomains,omitempty"`
 }
 
 type DesiredNginxCert struct {
@@ -190,8 +234,8 @@ func ValidateNginxConfig(cfg *NginxConfig) error {
 		if strings.TrimSpace(s.ID) == "" {
 			return fmt.Errorf("site %d: id required", i)
 		}
-		if !reName.MatchString(sanitize(s.Name, 253)) {
-			return fmt.Errorf("site %s: invalid server_name %q", s.ID, s.Name)
+		if err := ValidateServerName(s.Name); err != nil {
+			return fmt.Errorf("site %s: %w", s.ID, err)
 		}
 		if len(s.Listens) == 0 {
 			return fmt.Errorf("site %s: at least one listen port required", s.ID)
@@ -209,7 +253,11 @@ func ValidateNginxConfig(cfg *NginxConfig) error {
 			if !sawTLS {
 				return fmt.Errorf("site %s: certificate requires a TLS listen port (plain :80 cannot use TLS)", s.ID)
 			}
-			if strings.TrimSpace(s.TLS.CertID) == "" {
+			if s.TLS.Auto {
+				if _, err := AutoDomains(s.Name); err != nil {
+					return fmt.Errorf("site %s: %w", s.ID, err)
+				}
+			} else if strings.TrimSpace(s.TLS.CertID) == "" {
 				return fmt.Errorf("site %s: certId required", s.ID)
 			}
 			seenCert = true
@@ -322,10 +370,60 @@ func validateHTTP(h NginxHTTP) error {
 	return nil
 }
 
-// RenderNginx turns one mother's admin config into the files the agent writes.
-// certs maps certificate ids to their PEM pair (from Master's certificate
-// library). Rendering is deterministic: same input, same Hash.
-func RenderNginx(cfg *NginxConfig, certs map[string]NginxCert, nodeLabel string) (*DesiredNginx, error) {
+// ValidateServerName accepts one or more space-separated names, matching what
+// the site form promises ("a.com www.a.com") while still rejecting anything
+// that could close the directive or start a new block.
+func ValidateServerName(name string) error {
+	fields := strings.Fields(sanitize(name, 253))
+	if len(fields) == 0 {
+		return fmt.Errorf("server_name required")
+	}
+	if len(fields) > 20 {
+		return fmt.Errorf("server_name holds at most 20 names")
+	}
+	for _, f := range fields {
+		if !reName.MatchString(f) {
+			return fmt.Errorf("invalid server_name %q", f)
+		}
+	}
+	return nil
+}
+
+// AutoDomains expands a server_name value into the DNS names an ACME order
+// should cover. The first name is the primary and names the files on disk;
+// wildcards are rejected because HTTP-01 cannot validate them.
+func AutoDomains(serverName string) ([]string, error) {
+	fields := strings.Fields(serverName)
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		n := strings.ToLower(strings.TrimSuffix(sanitize(f, 253), "."))
+		n = strings.TrimSuffix(n, ":")
+
+		if n == "" || n == "_" || n == "localhost" {
+			continue
+		}
+		if strings.Contains(n, "*") {
+			return nil, fmt.Errorf("wildcard %q cannot use automatic ACME (HTTP-01 needs a concrete host)", f)
+		}
+		if !reName.MatchString(n) || !strings.Contains(n, ".") {
+			return nil, fmt.Errorf("invalid domain %q for automatic ACME", f)
+		}
+		out = append(out, n)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("automatic ACME needs a real domain in server_name")
+	}
+	if len(out) > 20 {
+		out = out[:20]
+	}
+	return out, nil
+}
+
+// RenderNginx turns one card's admin config into the files the agent writes.
+// certs maps library ids to their PEM pair; acme carries the built-in ACME
+// policy and the domains the admin deleted from the library (skipped).
+// Rendering is deterministic: same input, same Hash.
+func RenderNginx(cfg *NginxConfig, certs map[string]NginxCert, acme *NginxAcme, nodeLabel string) (*DesiredNginx, error) {
 	if cfg == nil {
 		return nil, nil
 	}
@@ -340,17 +438,35 @@ func RenderNginx(cfg *NginxConfig, certs map[string]NginxCert, nodeLabel string)
 	}
 
 	files := map[string]string{}
-	files[NginxConf] = renderNginxMain(nodeLabel)
+	acmeOn := acme != nil && acme.Enabled
+	files[NginxConf] = renderNginxMain(nodeLabel, acmeOn)
 
 	used := map[string]bool{}
+	auto := map[string][]string{}
+	var autoOrder []string
 	for _, s := range cfg.Sites {
 		if !s.Enabled {
 			continue
 		}
 		if s.TLS != nil {
-			used[s.TLS.CertID] = true
+			if s.TLS.Auto {
+				domains, err := AutoDomains(s.Name)
+				if err != nil {
+					return nil, fmt.Errorf("site %s: %w", s.ID, err)
+				}
+				if acme == nil || !acme.Enabled {
+					return nil, fmt.Errorf("site %s: automatic certificate needs ACME configured on this Master", s.ID)
+				}
+				primary := domains[0]
+				if _, ok := auto[primary]; !ok {
+					autoOrder = append(autoOrder, primary)
+				}
+				auto[primary] = mergeDomains(auto[primary], domains)
+			} else {
+				used[s.TLS.CertID] = true
+			}
 		}
-		files[NginxSitesDir+"/"+sanitize(s.ID, 64)+".conf"] = renderNginxSite(s)
+		files[NginxSitesDir+"/"+sanitize(s.ID, 64)+".conf"] = renderNginxSite(s, acmeOn)
 	}
 	for id := range used {
 		c, ok := certs[id]
@@ -360,9 +476,49 @@ func RenderNginx(cfg *NginxConfig, certs map[string]NginxCert, nodeLabel string)
 		out.Certs = append(out.Certs, DesiredNginxCert{ID: id, CertPEM: c.CertPEM, KeyPEM: c.KeyPEM})
 	}
 	sort.Slice(out.Certs, func(i, j int) bool { return out.Certs[i].ID < out.Certs[j].ID })
+	sort.Strings(autoOrder)
+	for _, primary := range autoOrder {
+		out.AcmeDomains = append(out.AcmeDomains, NginxAcmeRequest{SiteID: primary, Domains: auto[primary]})
+	}
+	out.Acme = acme
 	out.Files = files
 	out.Hash = hashFiles(files, out.Certs)
+	if len(out.AcmeDomains) > 0 {
+		seed := make([]string, 0, len(out.AcmeDomains))
+		for _, r := range out.AcmeDomains {
+			seed = append(seed, r.SiteID+"="+strings.Join(r.Domains, ","))
+		}
+		out.Hash = hashFiles(files, out.Certs) + "-" + hashStrings(seed)
+	}
 	return out, nil
+}
+
+func mergeDomains(dst, add []string) []string {
+	if len(dst) == 0 {
+		return append([]string(nil), add...)
+	}
+	seen := map[string]bool{}
+	for _, d := range dst {
+		seen[d] = true
+	}
+	// Domains[0] is the primary name that files on disk are named after, so it
+	// must stay in front.
+	for _, d := range add {
+		if !seen[d] {
+			seen[d] = true
+			dst = append(dst, d)
+		}
+	}
+	return dst
+}
+
+func hashStrings(vals []string) string {
+	h := sha256.New()
+	for _, v := range vals {
+		h.Write([]byte(v))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))[:8]
 }
 
 func hashFiles(files map[string]string, certs []DesiredNginxCert) string {
@@ -386,7 +542,7 @@ func hashFiles(files map[string]string, certs []DesiredNginxCert) string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-func renderNginxMain(nodeLabel string) string {
+func renderNginxMain(nodeLabel string, acme bool) string {
 	var b strings.Builder
 	b.WriteString("# managed by lasitan-cluster — do not edit by hand\n")
 	if nodeLabel != "" {
@@ -430,13 +586,34 @@ http {
     include ` + NginxSitesDir + `/*.conf;
 }
 `)
+	if acme {
+		// Catch-all on :80 so HTTP-01 works before (and independent of) any
+		// site: the ACME client drops tokens under NginxAcmeWebroot.
+		b.WriteString(`
+# ACME HTTP-01 catch-all (built-in certificate renewal)
+server {
+    listen 80 default_server;
+    server_name _;
+    location ^~ /.well-known/acme-challenge/ {
+        root ` + NginxAcmeWebroot + `;
+        default_type text/plain;
+    }
+    location / { return 404; }
+}
+`)
+	}
 	return b.String()
 }
 
-func renderNginxSite(s NginxSite) string {
+func renderNginxSite(s NginxSite, acme bool) string {
 	var b strings.Builder
 	b.WriteString("# site: " + sanitize(s.Name, 253) + " (" + sanitize(s.ID, 64) + ")\n")
 	b.WriteString("server {\n")
+	if acme {
+		// Same webroot as the catch-all: a request for this host may land in
+		// this block instead of the default server.
+		b.WriteString("    location ^~ /.well-known/acme-challenge/ { root " + NginxAcmeWebroot + "; default_type text/plain; }\n")
+	}
 	tls := s.TLS != nil
 	http2 := false
 	for _, l := range s.Listens {
@@ -454,9 +631,21 @@ func renderNginxSite(s NginxSite) string {
 		b.WriteString("    server_name " + sanitize(s.Name, 253) + ";\n")
 	}
 	if tls {
-		id := sanitize(s.TLS.CertID, 64)
-		b.WriteString("    ssl_certificate " + NginxCertsDir + "/" + id + ".crt;\n")
-		b.WriteString("    ssl_certificate_key " + NginxCertsDir + "/" + id + ".key;\n")
+		base := ""
+		if s.TLS.Auto {
+			// Certificate lives on the card, issued and renewed by its own
+			// ACME client; Master never sees or writes the private key.
+			if names, err := AutoDomains(s.Name); err == nil {
+				base = AcmeCertBase(names[0])
+			}
+		} else {
+			base = NginxCertsDir + "/" + sanitize(s.TLS.CertID, 64)
+		}
+		if base == "" {
+			base = NginxCertsDir + "/" + sanitize(s.TLS.CertID, 64)
+		}
+		b.WriteString("    ssl_certificate " + base + ".crt;\n")
+		b.WriteString("    ssl_certificate_key " + base + ".key;\n")
 		protos := strings.TrimSpace(sanitize(s.TLS.Protocols, 40))
 		if protos == "" {
 			protos = "TLSv1.2 TLSv1.3"

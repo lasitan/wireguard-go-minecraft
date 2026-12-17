@@ -201,6 +201,18 @@ type NginxStatus struct {
 	AppliedHash string    `json:"appliedHash,omitempty"`
 	Error       string    `json:"error,omitempty"`
 	UpdatedAt   time.Time `json:"updatedAt"`
+	// Certs carries the PEM pairs the agent holds for auto-managed (ACME) sites.
+	Certs []NginxCertReport `json:"certs,omitempty"`
+}
+
+// NginxCertReport is one certificate the agent holds on disk for an
+// auto-managed (ACME) domain set.
+type NginxCertReport struct {
+	Domains  []string  `json:"domains"`
+	CertPEM  string    `json:"certPem,omitempty"`
+	KeyPEM   string    `json:"keyPem,omitempty"`
+	NotAfter time.Time `json:"notAfter,omitempty"`
+	Error    string    `json:"error,omitempty"`
 }
 
 func EmptyMesh() Mesh {

@@ -52,6 +52,21 @@ type MasterConfig struct {
 	DisableGeoIPOnline bool `json:"disableGeoipOnline,omitempty"`
 	// DisableUpdateCheck stops polling GitHub Releases for new versions.
 	DisableUpdateCheck bool `json:"disableUpdateCheck,omitempty"`
+	// ACME configures the built-in certificate client. Certificates are issued
+	// on the cards (HTTP-01 needs their :80); Master only stores the results,
+	// so nothing here has to be reachable from the internet.
+	ACME AcmeConfig `json:"acme,omitempty"`
+}
+
+// AcmeConfig is the global certificate policy pushed to every card.
+type AcmeConfig struct {
+	Enabled bool `json:"enabled"`
+	// Email is the Let's Encrypt account contact (expiry notices).
+	Email string `json:"email,omitempty"`
+	// DirectoryURL overrides the CA (default: Let's Encrypt production).
+	DirectoryURL string `json:"directoryUrl,omitempty"`
+	// RenewBeforeDays starts renewal this many days before expiry (default 30).
+	RenewBeforeDays int `json:"renewBeforeDays,omitempty"`
 }
 
 func LoadJSON[T any](path string, dst *T) error {

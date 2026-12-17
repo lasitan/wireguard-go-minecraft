@@ -34,6 +34,21 @@ type Store struct {
 
 	planKey   string
 	planCache *core.Plan
+	// acme is the built-in ACME policy pushed with every nginx spec. Cards do
+	// the issuance, so this is only policy (enabled/email/CA/renew window).
+	acme core.NginxAcme
+}
+
+// SetAcmePolicy stores the process-level ACME policy (from master.json).
+func (s *Store) SetAcmePolicy(p core.NginxAcme) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.acme = p
+}
+
+func (s *Store) acmePolicy() *core.NginxAcme {
+	p := s.acme
+	return &p
 }
 
 type Settings struct {
@@ -133,13 +148,19 @@ CREATE TABLE IF NOT EXISTS nginx_certs (
   cert_pem TEXT NOT NULL,
   key_pem TEXT NOT NULL,
   not_after TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL DEFAULT ''
+  created_at TEXT NOT NULL DEFAULT '',
+  domains_json TEXT NOT NULL DEFAULT '[]',
+  source TEXT NOT NULL DEFAULT 'manual',
+  node_id TEXT NOT NULL DEFAULT ''
 );
 `)
 	if err != nil {
 		return err
 	}
 	if err := s.addMissingNodeColumns(); err != nil {
+		return err
+	}
+	if err := s.addMissingNginxCertColumns(); err != nil {
 		return err
 	}
 	if err := s.addMissingForwardColumns(); err != nil {
@@ -188,6 +209,41 @@ func (s *Store) addMissingNodeColumns() error {
 		}
 		if _, err := s.db.Exec(`ALTER TABLE nodes ADD COLUMN ` + c.name + ` ` + c.ddl); err != nil {
 			return fmt.Errorf("add column %s: %w", c.name, err)
+		}
+	}
+	return nil
+}
+
+// addMissingNginxCertColumns upgrades certificate libraries created before
+// certificates became ACME-managed (domains/source/node_id).
+func (s *Store) addMissingNginxCertColumns() error {
+	have := map[string]bool{}
+	rows, err := s.db.Query(`PRAGMA table_info(nginx_certs)`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		have[name] = true
+	}
+	rows.Close()
+	cols := []struct{ name, ddl string }{
+		{"domains_json", "TEXT NOT NULL DEFAULT '[]'"},
+		{"source", "TEXT NOT NULL DEFAULT 'manual'"},
+		{"node_id", "TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, c := range cols {
+		if have[c.name] {
+			continue
+		}
+		if _, err := s.db.Exec(`ALTER TABLE nginx_certs ADD COLUMN ` + c.name + ` ` + c.ddl); err != nil {
+			return fmt.Errorf("add column nginx_certs.%s: %w", c.name, err)
 		}
 	}
 	return nil
@@ -705,6 +761,7 @@ func (s *Store) DesiredForToken(token string) (*core.DesiredConfig, error) {
 		PollInterval:  settings.DefaultPoll,
 		Transport:     settings.TransportJSON,
 		NginxCerts:    certs,
+		NginxAcme:     s.acmePolicy(),
 	})
 }
 
@@ -728,6 +785,7 @@ func (s *Store) DesiredForNode(nodeID string) (*core.DesiredConfig, error) {
 		PollInterval:  settings.DefaultPoll,
 		Transport:     settings.TransportJSON,
 		NginxCerts:    certs,
+		NginxAcme:     s.acmePolicy(),
 	})
 }
 
@@ -753,6 +811,7 @@ func (s *Store) DesiredForNodes(ids []string) (map[string]*core.DesiredConfig, e
 		PollInterval:  settings.DefaultPoll,
 		Transport:     settings.TransportJSON,
 		NginxCerts:    certs,
+		NginxAcme:     s.acmePolicy(),
 	}
 	out := make(map[string]*core.DesiredConfig, len(ids))
 	plan := s.planLocked(&m)

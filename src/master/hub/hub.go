@@ -457,6 +457,14 @@ func (h *Hub) readLoop(c *agentConn) {
 				st.NodeID = c.nodeID
 				st.UpdatedAt = now
 				h.SetNginxStatus(st)
+				// Mirror the ACME certificates the card holds into Master's
+				// library, so the UI can download or delete them. Cards do the
+				// issuance; the library is a read-only view of the result.
+				for _, rep := range st.Certs {
+					if err := h.store.UpsertACMECert(c.nodeID, rep); err != nil {
+						fmt.Fprintf(os.Stderr, "lasitan-cluster master: nginx cert from %s rejected: %v\n", c.nodeID, err)
+					}
+				}
 			}
 		}
 		if now.Sub(c.lastTouch) >= hubTouchThrottle {

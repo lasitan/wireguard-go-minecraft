@@ -83,10 +83,28 @@
 - deb 分支：`dpkg -i` 返回后立即删除安装包并打印路径；二进制分支：替换后删除下载的临时文件
 - 新增 `update.CleanupDownloads()`：启动时清理下载目录里 10 分钟以上的残留。阈值是为了避免 `dpkg` 触发服务重启的瞬间误删它正在读取的包
 
-### ⚠️ 本版一次性：清除 /root 遗留更新包
+### ✅ 本版一次性：清除 /root 遗留更新包（已完成，2.18.0 移除）
 
 - `src/update/legacy_root.go` 扫 `/root`，只删 `.lasitan-update-*`、`lasitan-cluster_*.deb`、`lasitan-cluster-*.deb`、`lasitan-cluster-linux-*` / `-windows10-*`、`lasitan-cluster.new` / `.old`；已安装的 `lasitan-cluster` 本体不在匹配范围内
-- **下个版本（2.18.0）必须删除整个 `legacy_root.go`，并去掉 `src/main.go` 里的 `update.CleanupLegacyRoot()` 调用**
+- **2.18.0 已按要求删除整个 `legacy_root.go`，并去掉 `src/main.go` 里的 `update.CleanupLegacyRoot()` 调用**；此后不再触碰 `/root`
+
+---
+
+## Nginx 证书（2026-12-18，v2.18.0）
+
+### ✅ 证书库接入内置 ACME，只允许下载与删除
+
+- 移除 `POST /api/nginx/certs` 与前端粘贴框：证书只能由卡片上报，管理界面只有「下载（zip：fullchain + privkey + README）」和「删除」
+- 新增 `agent/acme.go`：卡片自己下单 HTTP-01 并续期，证书落在 `/etc/lasitan/nginx/certs/acme/<域名>.crt|.key`，账号密钥在 `/var/lib/lasitan-acme/account.key`
+- 校验通道：`/etc/lasitan/nginx/acme` webroot + 开 ACME 时的 `:80 default_server` 兜底，站点块内也插 `/.well-known/acme-challenge/`；首次签发若 nginx 未起则临时占用 `:80`
+- `NginxStatus.certs[]` 把本机证书上报给 Master，`store.UpsertACMECert` 按「卡片 + 主域名」去重入库（续期原地更新，不堆行）
+- 失败降级：签发失败且本地无证书时写 7 天自签证书保证 `nginx -t` 能过，错误显示在面板与状态里，不影响隧道
+- Master 配置新增 `acme{enabled,email,directoryUrl,renewBeforeDays}`（`deploy/examples/lasitan-cluster-master.json.example` 已补）
+
+### ✅ Nginx 支持所有卡片（不再限母卡）
+
+- 去掉 `store.PutNodeNginx` 的母卡校验与 `api.nginxView` 的 `IsMagnetParent()` 过滤；`nginxNodeView` 新增 `mother` 标记，面板文案从「母卡」改为「卡片」，树杈里区分母卡/子卡
+- 顺手修掉 `server_name` 多域名（空格分隔）被校验拒绝、与 UI 提示不一致的问题（`ValidateServerName`，最多 20 个名字）
 
 ---
 

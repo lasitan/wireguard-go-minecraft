@@ -579,6 +579,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 子卡与母卡在树杈里只差一个字形颜色，尺寸/行高必须一致，避免视觉跳动 */
+.nginx-row.kind-client .nginx-glyph {
+  opacity: 0.55;
+}
 
 /* —— 底栏按钮 —— */
 .nginx-apply,

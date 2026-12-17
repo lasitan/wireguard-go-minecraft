@@ -251,7 +251,13 @@ export type IpConflictMap = Map<string, true>;
 export type NginxListen = { port: number; tls?: boolean; http2?: boolean };
 
 /** Only valid when at least one listen carries TLS; plain :80 forbids certs. */
-export type NginxTLS = { certId: string; protocols?: string };
+export type NginxTLS = {
+  /** Library certificate id; empty when `auto` is on. */
+  certId: string;
+  /** Built-in ACME: the card issues and renews this certificate itself. */
+  auto?: boolean;
+  protocols?: string;
+};
 
 /**
  * WebSocket plumbing. nginx cannot compress ws payloads itself, so
@@ -313,7 +319,24 @@ export type NginxSite = {
 
 export type NginxConfig = { enabled: boolean; version?: string; sites?: NginxSite[] };
 
-export type NginxCert = { id: string; name: string; notAfter?: string; createdAt?: string };
+export type NginxCert = {
+  id: string;
+  name: string;
+  notAfter?: string;
+  createdAt?: string;
+  /** "acme" = issued and renewed by the card, "manual" = legacy import. */
+  source?: string;
+  domains?: string[];
+  nodeId?: string;
+};
+
+/** Global ACME policy mirrored from master.json. */
+export type NginxAcmePolicy = {
+  enabled: boolean;
+  email?: string;
+  directoryUrl?: string;
+  renewBeforeDays?: number;
+};
 
 export type NginxStatus = {
   nodeId: string;
@@ -324,6 +347,14 @@ export type NginxStatus = {
   appliedHash?: string;
   error?: string;
   updatedAt?: string;
+  /** Certificates this card holds for its auto-TLS sites. */
+  certs?: NginxCertReport[];
+};
+
+export type NginxCertReport = {
+  domains: string[];
+  notAfter?: string;
+  error?: string;
 };
 
 export type NginxNode = {
@@ -334,8 +365,11 @@ export type NginxNode = {
   listenPort: number;
   online: boolean;
   disabled: boolean;
+  /** Mother cards keep their own branch in the tree, but every card can host
+   * nginx now. */
+  mother: boolean;
   nginx?: NginxConfig;
   status?: NginxStatus;
 };
 
-export type NginxView = { nodes: NginxNode[]; certs: NginxCert[] };
+export type NginxView = { nodes: NginxNode[]; certs: NginxCert[]; acme: NginxAcmePolicy };

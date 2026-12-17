@@ -68,6 +68,12 @@ func NewServer(cfg config.MasterConfig) (*Server, error) {
 	agentHub := hub.NewHub(st, statsSvc)
 	geo := geoip.NewGeoIP(st, cfg.DataDir, cfg.GeoIPDB, !cfg.DisableGeoIPOnline)
 	agentHub.OnPublicIPs = geo.ResolveNode
+	st.SetAcmePolicy(core.NginxAcme{
+		Enabled:         cfg.ACME.Enabled,
+		Email:           cfg.ACME.Email,
+		DirectoryURL:    cfg.ACME.DirectoryURL,
+		RenewBeforeDays: cfg.ACME.RenewBeforeDays,
+	})
 	relaySvc := &relay.Service{Store: st}
 	s := &Server{
 		cfg:        cfg,

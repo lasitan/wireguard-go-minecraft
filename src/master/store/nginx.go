@@ -7,17 +7,21 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"golang.zx2c4.com/wireguard/src/core"
 )
 
-// PutNodeNginx replaces the nginx config of one mother card. Only mothers
-// (ListenPort > 0) accept it: nginx on a plain client card has no public
-// listener to serve.
+// PutNodeNginx replaces the nginx config of one card. Any card can serve sites:
+// the role only decides whether it already runs WireGuard listeners, not
+// whether it can terminate HTTP.
 func (s *Store) PutNodeNginx(nodeID string, cfg *core.NginxConfig) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -29,9 +33,6 @@ func (s *Store) PutNodeNginx(nodeID string, cfg *core.NginxConfig) error {
 	if n == nil {
 		return fmt.Errorf("node %q not found", nodeID)
 	}
-	if !n.IsMagnetParent() {
-		return fmt.Errorf("node %s is not a mother card; nginx is only managed on mothers", nodeID)
-	}
 	if err := core.ValidateNginxConfig(cfg); err != nil {
 		return err
 	}
@@ -41,7 +42,8 @@ func (s *Store) PutNodeNginx(nodeID string, cfg *core.NginxConfig) error {
 			return err
 		}
 		for _, site := range cfg.Sites {
-			if site.TLS == nil {
+			if site.TLS == nil || site.TLS.Auto {
+				// Auto sites obtain their own certificate on the card.
 				continue
 			}
 			if _, ok := certs[site.TLS.CertID]; !ok {
@@ -52,6 +54,77 @@ func (s *Store) PutNodeNginx(nodeID string, cfg *core.NginxConfig) error {
 	n.Nginx = cfg
 	m.Revision++
 	return s.replaceMeshLocked(m)
+}
+
+// CertBodies returns one certificate including its PEM pair, for the zip
+// download the UI offers.
+func (s *Store) CertBodies(id string) (core.NginxCert, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	all, err := s.nginxCertMapLocked()
+	if err != nil {
+		return core.NginxCert{}, err
+	}
+	c, ok := all[id]
+	if !ok {
+		return core.NginxCert{}, fmt.Errorf("certificate %q not found", id)
+	}
+	return c, nil
+}
+
+// UpsertACMECert mirrors a certificate a card obtained through ACME. One row
+// per (card, primary domain): renewals update the existing row instead of
+// piling up new entries.
+func (s *Store) UpsertACMECert(nodeID string, rep core.NginxCertReport) error {
+	if len(rep.Domains) == 0 || rep.CertPEM == "" || rep.KeyPEM == "" {
+		return nil
+	}
+	primary := strings.ToLower(strings.TrimSpace(rep.Domains[0]))
+	if primary == "" {
+		return nil
+	}
+	block, _ := pem.Decode([]byte(rep.CertPEM))
+	if block == nil {
+		return fmt.Errorf("acme cert for %s is not valid PEM", primary)
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return err
+	}
+	keyBlock, _ := pem.Decode([]byte(rep.KeyPEM))
+	if keyBlock == nil {
+		return fmt.Errorf("acme key for %s is not valid PEM", primary)
+	}
+	if err := matchKey(keyBlock.Bytes, leaf); err != nil {
+		return fmt.Errorf("acme pair for %s: %w", primary, err)
+	}
+	domainsJSON, err := json.Marshal(rep.Domains)
+	if err != nil {
+		return err
+	}
+	certPEM := normalizePEM(rep.CertPEM)
+	keyPEM := normalizePEM(rep.KeyPEM)
+	notAfter := leaf.NotAfter.UTC()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var id string
+	err = s.db.QueryRow(`SELECT id FROM nginx_certs WHERE source = 'acme' AND node_id = ? AND name = ?`, nodeID, primary).Scan(&id)
+	switch {
+	case err == nil:
+		_, err = s.db.Exec(`UPDATE nginx_certs SET cert_pem = ?, key_pem = ?, not_after = ?, domains_json = ? WHERE id = ?`,
+			certPEM, keyPEM, formatTime(notAfter), string(domainsJSON), id)
+		return err
+	case !errors.Is(err, sql.ErrNoRows):
+		return err
+	}
+	id, err = newCertID()
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO nginx_certs(id, name, cert_pem, key_pem, not_after, created_at, domains_json, source, node_id) VALUES(?,?,?,?,?,?,?,'acme',?)`,
+		id, primary, certPEM, keyPEM, formatTime(notAfter), formatTime(time.Now().UTC()), string(domainsJSON), nodeID)
+	return err
 }
 
 // NginxCerts returns the certificate library without PEM bodies.
@@ -82,7 +155,7 @@ func sortCertsNewestFirst(list []core.NginxCert) {
 // nginxCertMapLocked loads the full library including PEM bodies (rendering
 // needs them). Keys are cert ids.
 func (s *Store) nginxCertMapLocked() (map[string]core.NginxCert, error) {
-	rows, err := s.db.Query(`SELECT id, name, cert_pem, key_pem, not_after, created_at FROM nginx_certs`)
+	rows, err := s.db.Query(`SELECT id, name, cert_pem, key_pem, not_after, created_at, domains_json, source, node_id FROM nginx_certs`)
 	if err != nil {
 		return nil, err
 	}
@@ -90,66 +163,27 @@ func (s *Store) nginxCertMapLocked() (map[string]core.NginxCert, error) {
 	out := map[string]core.NginxCert{}
 	for rows.Next() {
 		var c core.NginxCert
-		var notAfter, createdAt string
-		if err := rows.Scan(&c.ID, &c.Name, &c.CertPEM, &c.KeyPEM, &notAfter, &createdAt); err != nil {
+		var notAfter, createdAt, domainsJSON string
+		if err := rows.Scan(&c.ID, &c.Name, &c.CertPEM, &c.KeyPEM, &notAfter, &createdAt, &domainsJSON, &c.Source, &c.NodeID); err != nil {
 			return nil, err
 		}
 		c.NotAfter = parseTime(notAfter)
 		c.CreatedAt = parseTime(createdAt)
+		if domainsJSON != "" {
+			_ = json.Unmarshal([]byte(domainsJSON), &c.Domains)
+		}
+		if c.Source == "" {
+			c.Source = "manual"
+		}
 		out[c.ID] = c
 	}
 	return out, rows.Err()
 }
 
-// PutNginxCert validates a PEM pair and stores it. The key must belong to the
-// certificate, otherwise nginx -t would fail later on the mother instead of
-// here where an admin can read the error.
-func (s *Store) PutNginxCert(name, certPEM, keyPEM string) (core.NginxCert, error) {
-	certBlock, _ := pem.Decode([]byte(certPEM))
-	if certBlock == nil {
-		return core.NginxCert{}, fmt.Errorf("certificate is not valid PEM")
-	}
-	leaf, err := x509.ParseCertificate(certBlock.Bytes)
-	if err != nil {
-		return core.NginxCert{}, fmt.Errorf("certificate: %w", err)
-	}
-	keyBlock, _ := pem.Decode([]byte(keyPEM))
-	if keyBlock == nil {
-		return core.NginxCert{}, fmt.Errorf("private key is not valid PEM")
-	}
-	if err := matchKey(keyBlock.Bytes, leaf); err != nil {
-		return core.NginxCert{}, err
-	}
-	id, err := newCertID()
-	if err != nil {
-		return core.NginxCert{}, err
-	}
-	if name == "" {
-		name = leaf.Subject.CommonName
-	}
-	if name == "" {
-		name = id
-	}
-	now := time.Now().UTC()
-	c := core.NginxCert{
-		ID:        id,
-		Name:      name,
-		CertPEM:   normalizePEM(certPEM),
-		KeyPEM:    normalizePEM(keyPEM),
-		NotAfter:  leaf.NotAfter.UTC(),
-		CreatedAt: now,
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, err := s.db.Exec(`INSERT INTO nginx_certs(id, name, cert_pem, key_pem, not_after, created_at) VALUES(?,?,?,?,?,?)`,
-		c.ID, c.Name, c.CertPEM, c.KeyPEM, formatTime(c.NotAfter), formatTime(c.CreatedAt)); err != nil {
-		return core.NginxCert{}, err
-	}
-	return c.Public(), nil
-}
-
-// DeleteNginxCert removes a certificate, refusing while any mother still uses
-// it so a live site cannot lose its cert by accident.
+// DeleteNginxCert removes a certificate, refusing while any card still uses it
+// so a live site cannot lose its cert by accident. Deleting an ACME entry is
+// how an admin stops paying attention to a domain: renewals resume only after
+// the site stops referencing it.
 func (s *Store) DeleteNginxCert(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -162,7 +196,14 @@ func (s *Store) DeleteNginxCert(id string) error {
 			continue
 		}
 		for _, site := range n.Nginx.Sites {
-			if site.TLS != nil && site.TLS.CertID == id {
+			if site.TLS == nil {
+				continue
+			}
+			if site.TLS.Auto {
+				// Auto sites reference no library id; they are not affected.
+				continue
+			}
+			if site.TLS.CertID == id {
 				return fmt.Errorf("certificate %s is used by %s / %s", id, n.Name, site.Name)
 			}
 		}

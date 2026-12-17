@@ -1,5 +1,10 @@
 {
   "listen": ":8443",
   "adminPassword": "change-me",
-  "dataDir": "/var/lib/lasitan-cluster"
+  "dataDir": "/var/lib/lasitan-cluster",
+  "acme": {
+    "enabled": false,
+    "email": "ops@example.com",
+    "renewBeforeDays": 30
+  }
 }

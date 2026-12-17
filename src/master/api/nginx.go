@@ -1,14 +1,27 @@
 package api
 
 import (
+	"archive/zip"
+	"bytes"
+	"fmt"
 	"net/http"
 	"strings"
 
 	"golang.zx2c4.com/wireguard/src/core"
 )
 
-// nginxNodeView is one mother card as the nginx panel needs it: identity plus
-// the configured spec and the last status the agent reported.
+// acmePolicy is what the UI needs to know about automatic certificates.
+func (s *Server) acmePolicy() core.NginxAcme {
+	return core.NginxAcme{
+		Enabled:         s.cfg.ACME.Enabled,
+		Email:           s.cfg.ACME.Email,
+		DirectoryURL:    s.cfg.ACME.DirectoryURL,
+		RenewBeforeDays: s.cfg.ACME.RenewBeforeDays,
+	}
+}
+
+// nginxNodeView is one card as the nginx panel needs it: identity plus the
+// configured spec and the last status the agent reported.
 type nginxNodeView struct {
 	ID         string            `json:"id"`
 	Name       string            `json:"name"`
@@ -17,6 +30,7 @@ type nginxNodeView struct {
 	ListenPort uint16            `json:"listenPort"`
 	Online     bool              `json:"online"`
 	Disabled   bool              `json:"disabled"`
+	Mother     bool              `json:"mother"`
 	Nginx      *core.NginxConfig `json:"nginx,omitempty"`
 	Status     *core.NginxStatus `json:"status,omitempty"`
 }
@@ -24,6 +38,8 @@ type nginxNodeView struct {
 type nginxView struct {
 	Nodes []nginxNodeView  `json:"nodes"`
 	Certs []core.NginxCert `json:"certs"`
+	// Acme tells the UI whether automatic certificates are available at all.
+	Acme core.NginxAcme `json:"acme"`
 }
 
 func (s *Server) handleNginx(w http.ResponseWriter, r *http.Request) {
@@ -43,13 +59,12 @@ func (s *Server) handleNginx(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) nginxView() (nginxView, error) {
-	out := nginxView{Nodes: []nginxNodeView{}, Certs: []core.NginxCert{}}
+	out := nginxView{Nodes: []nginxNodeView{}, Certs: []core.NginxCert{}, Acme: s.acmePolicy()}
 	m := s.store.Snapshot()
 	statuses := s.hub.NginxStatuses()
 	for _, n := range m.Nodes {
-		if !n.IsMagnetParent() || n.Disabled {
-			continue
-		}
+		// Every card can host nginx now; the mother flag is informational so the
+		// tree can still show the topology the way it is wired.
 		v := nginxNodeView{
 			ID:         n.ID,
 			Name:       n.Name,
@@ -58,6 +73,7 @@ func (s *Server) nginxView() (nginxView, error) {
 			ListenPort: n.ListenPort,
 			Online:     s.hub.IsConnected(n.ID),
 			Disabled:   n.Disabled,
+			Mother:     n.IsMagnetParent(),
 			Nginx:      n.Nginx,
 		}
 		if st, ok := statuses[n.ID]; ok {
@@ -76,7 +92,7 @@ func (s *Server) nginxView() (nginxView, error) {
 	return out, nil
 }
 
-// handleNginxNode stores one mother's spec. Body is a core.NginxConfig; sending
+// handleNginxNode stores one card's spec. Body is a core.NginxConfig; sending
 // {"enabled":false} keeps the config but asks the agent to stop and clean up.
 func (s *Server) handleNginxNode(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
@@ -125,30 +141,22 @@ func (s *Server) handleNginxNode(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleNginxCerts manages Master's shared certificate library.
+// handleNginxCerts manages the certificate library. It is deliberately
+// read-only apart from DELETE: certificates are produced by the cards' built-in
+// ACME client, never pasted in, so there is no POST here.
 func (s *Server) handleNginxCerts(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
 	}
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
 	switch r.Method {
-	case http.MethodPost:
-		var body struct {
-			Name    string `json:"name"`
-			CertPEM string `json:"certPem"`
-			KeyPEM  string `json:"keyPem"`
-		}
-		if err := readJSON(r, &body); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	case http.MethodGet:
+		if id == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id query required"})
 			return
 		}
-		cert, err := s.store.PutNginxCert(body.Name, body.CertPEM, body.KeyPEM)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusCreated, cert)
+		s.writeCertZip(w, id)
 	case http.MethodDelete:
-		id := strings.TrimSpace(r.URL.Query().Get("id"))
 		if id == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id query required"})
 			return
@@ -161,4 +169,70 @@ func (s *Server) handleNginxCerts(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// writeCertZip streams fullchain.pem + privkey.pem as one archive. The private
+// key only ever exists because a card reported it, so this is the one way an
+// admin can take it away for external use.
+func (s *Server) writeCertZip(w http.ResponseWriter, id string) {
+	cert, err := s.store.CertBodies(id)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	if cert.CertPEM == "" || cert.KeyPEM == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "certificate has no PEM bodies stored"})
+		return
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	files := []struct {
+		name string
+		body string
+	}{
+		{"fullchain.pem", cert.CertPEM},
+		{"privkey.pem", cert.KeyPEM},
+		{"README.txt", fmt.Sprintf("domain: %s\nnotAfter: %s\nsource: %s\n", strings.Join(cert.Domains, ", "), cert.NotAfter.Format("2006-01-02"), cert.Source)},
+	}
+	for _, f := range files {
+		entry, err := zw.Create(f.name)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if _, err := entry.Write([]byte(f.body)); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	if err := zw.Close(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	name := cert.Name
+	if name == "" {
+		name = id
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+sanitizeFileName(name)+`.zip"`)
+	w.Header().Set("Content-Length", fmt.Sprint(buf.Len()))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(buf.Bytes())
+}
+
+func sanitizeFileName(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteRune('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-.")
+	if out == "" {
+		return "certificate"
+	}
+	return out
 }

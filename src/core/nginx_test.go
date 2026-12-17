@@ -42,7 +42,7 @@ func TestRenderIncludesWSGRPCHTTP(t *testing.T) {
 	s.Listens = append(s.Listens, NginxListen{Port: 443, TLS: true, HTTP2: true})
 	s.TLS = &NginxTLS{CertID: "c1"}
 	cfg := &NginxConfig{Enabled: true, Sites: []NginxSite{s}}
-	out, err := RenderNginx(cfg, map[string]NginxCert{"c1": tlsCfg(443)}, "mother-a")
+	out, err := RenderNginx(cfg, map[string]NginxCert{"c1": tlsCfg(443)}, nil, "mother-a")
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestRenderIncludesWSGRPCHTTP(t *testing.T) {
 	if out.Hash == "" {
 		t.Fatal("hash must be set")
 	}
-	again, err := RenderNginx(cfg, map[string]NginxCert{"c1": tlsCfg(443)}, "mother-a")
+	again, err := RenderNginx(cfg, map[string]NginxCert{"c1": tlsCfg(443)}, nil, "mother-a")
 	if err != nil || again.Hash != out.Hash {
 		t.Fatalf("render must be deterministic: %v %s vs %s", err, out.Hash, again.Hash)
 	}
@@ -82,7 +82,7 @@ func TestRenderUnknownCertFails(t *testing.T) {
 	s := baseSite()
 	s.Listens = append(s.Listens, NginxListen{Port: 443, TLS: true})
 	s.TLS = &NginxTLS{CertID: "missing"}
-	if _, err := RenderNginx(&NginxConfig{Enabled: true, Sites: []NginxSite{s}}, nil, "m"); err == nil {
+	if _, err := RenderNginx(&NginxConfig{Enabled: true, Sites: []NginxSite{s}}, nil, nil, "m"); err == nil {
 		t.Fatal("expected unknown-certificate error")
 	}
 }
@@ -103,11 +103,69 @@ func TestValidateRejectsInjection(t *testing.T) {
 }
 
 func TestDisabledRendersNoFiles(t *testing.T) {
-	out, err := RenderNginx(&NginxConfig{Enabled: false}, nil, "m")
+	out, err := RenderNginx(&NginxConfig{Enabled: false}, nil, nil, "m")
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
 	if out.Enabled || len(out.Files) != 0 {
 		t.Fatalf("disabled config must render nothing: %+v", out)
+	}
+}
+
+// Automatic TLS is delegated to the card: no library cert is shipped, the site
+// points at the card-local ACME path and the domain set travels alongside.
+func TestRenderAutoTLS(t *testing.T) {
+	s := baseSite()
+	s.Name = "a.example.com www.a.example.com"
+	s.Listens = []NginxListen{{Port: 443, TLS: true, HTTP2: true}}
+	s.TLS = &NginxTLS{Auto: true}
+	out, err := RenderNginx(&NginxConfig{Enabled: true, Sites: []NginxSite{s}},
+		nil, &NginxAcme{Enabled: true, RenewBeforeDays: 30}, "card-a")
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	site := out.Files[NginxSitesDir+"/s1.conf"]
+	for _, want := range []string{
+		"ssl_certificate " + NginxCertsDir + "/acme/a.example.com.crt;",
+		"ssl_certificate_key " + NginxCertsDir + "/acme/a.example.com.key;",
+		"server_name a.example.com www.a.example.com;",
+	} {
+		if !strings.Contains(site, want) {
+			t.Errorf("site config missing %q\n%s", want, site)
+		}
+	}
+	if len(out.Certs) != 0 {
+		t.Fatalf("auto site must not ship library certs: %+v", out.Certs)
+	}
+	if len(out.AcmeDomains) != 1 || len(out.AcmeDomains[0].Domains) != 2 {
+		t.Fatalf("acme requests: %+v", out.AcmeDomains)
+	}
+	// The catch-all + per-site challenge location must be rendered when ACME
+	// is on, so HTTP-01 works no matter which server block answers.
+	for _, want := range []string{"/.well-known/acme-challenge/", NginxAcmeWebroot} {
+		if !strings.Contains(site, want) {
+			t.Errorf("site config missing challenge location %q", want)
+		}
+	}
+	if !strings.Contains(out.Files[NginxConf], "listen 80 default_server;") {
+		t.Error("main config missing the ACME catch-all server")
+	}
+}
+
+// HTTP-01 cannot validate wildcards, and auto TLS without an ACME policy would
+// silently produce a config that never renews.
+func TestRenderAutoTLSRejectsWildcardAndMissingPolicy(t *testing.T) {
+	s := baseSite()
+	s.Listens = []NginxListen{{Port: 443, TLS: true}}
+	s.TLS = &NginxTLS{Auto: true}
+	s.Name = "*.example.com"
+	if _, err := RenderNginx(&NginxConfig{Enabled: true, Sites: []NginxSite{s}},
+		nil, &NginxAcme{Enabled: true}, "m"); err == nil {
+		t.Fatal("expected wildcard rejection")
+	}
+	s.Name = "a.example.com"
+	if _, err := RenderNginx(&NginxConfig{Enabled: true, Sites: []NginxSite{s}},
+		nil, nil, "m"); err == nil {
+		t.Fatal("expected missing-ACME error")
 	}
 }

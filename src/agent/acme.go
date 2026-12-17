@@ -1,0 +1,403 @@
+package agent
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"math/big"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/acme"
+
+	"golang.zx2c4.com/wireguard/src/core"
+)
+
+// The certificate library is read-only for admins: certificates are obtained
+// here, on the card that actually terminates TLS, and then mirrored up to
+// Master so the UI can download or delete them. HTTP-01 validation must hit the
+// card's :80, which is why issuance cannot live on Master.
+//
+// Renewal is driven by reconcile: Master pushes the auto-TLS domain set, this
+// side checks expiry, re-issues when the certificate is inside the renewal
+// window, and reports the result back through NginxStatus.
+
+const (
+	acmeAcctDir     = "/var/lib/lasitan-acme"
+	acmeHTTPTimeout = 2 * time.Minute
+	acmePlaceholder = 7 * 24 * time.Hour
+)
+
+type acmeIssuer struct {
+	mu     sync.Mutex
+	policy core.NginxAcme
+}
+
+func newAcmeIssuer(p *core.NginxAcme) *acmeIssuer {
+	is := &acmeIssuer{}
+	if p != nil {
+		is.policy = *p
+	}
+	return is
+}
+
+func (a *acmeIssuer) renewBefore() time.Duration {
+	days := a.policy.RenewBeforeDays
+	if days <= 0 {
+		days = 30
+	}
+	if days > 89 {
+		days = 89
+	}
+	return time.Duration(days) * 24 * time.Hour
+}
+
+// ensure makes every requested domain set hold a usable certificate. A failure
+// for one set never blocks the others and never fails the tunnel apply: the
+// error rides along in the report so the UI can show it.
+func (a *acmeIssuer) ensure(reqs []core.NginxAcmeRequest, acmeOn bool) ([]core.NginxCertReport, bool) {
+	out := make([]core.NginxCertReport, 0, len(reqs))
+	changed := false
+	for _, req := range reqs {
+		if len(req.Domains) == 0 {
+			continue
+		}
+		primary := strings.ToLower(strings.TrimSpace(req.Domains[0]))
+		if primary == "" {
+			continue
+		}
+		base := core.AcmeCertBase(primary)
+		certPath, keyPath := base+".crt", base+".key"
+		report := core.NginxCertReport{Domains: req.Domains}
+
+		notAfter, haveCert := readCertNotAfter(certPath)
+		if haveCert {
+			report.NotAfter = notAfter
+		}
+		needIssue := !haveCert || time.Until(notAfter) < a.renewBefore()
+		if needIssue && !acmeOn {
+			if !haveCert {
+				// Auto TLS without a usable ACME policy: keep nginx able to
+				// start with a short-lived self-signed placeholder.
+				if err := writeSelfSigned(base, req.Domains); err != nil {
+					report.Error = "self-signed placeholder: " + err.Error()
+				} else if na, ok := readCertNotAfter(certPath); ok {
+					report.NotAfter = na
+				}
+			}
+			report.Error = joinErr(report.Error, "ACME is not configured on this Master; certificate is not renewable")
+			out = append(out, a.fillPEMs(report, certPath, keyPath))
+			continue
+		}
+		if needIssue {
+			ctx, cancel := context.WithTimeout(context.Background(), acmeHTTPTimeout)
+			err := a.issue(ctx, req.Domains, certPath, keyPath)
+			cancel()
+			if err != nil {
+				report.Error = err.Error()
+				if !haveCert {
+					if serr := writeSelfSigned(base, req.Domains); serr == nil {
+						haveCert = true
+					}
+				}
+			} else {
+				haveCert = true
+				changed = true
+				fmt.Fprintf(os.Stderr, "lasitan-cluster: acme issued certificate for %s\n", primary)
+			}
+		}
+		if haveCert {
+			if na, ok := readCertNotAfter(certPath); ok {
+				report.NotAfter = na
+			}
+		}
+		out = append(out, a.fillPEMs(report, certPath, keyPath))
+	}
+	return out, changed
+}
+
+func (a *acmeIssuer) fillPEMs(r core.NginxCertReport, certPath, keyPath string) core.NginxCertReport {
+	if b, err := os.ReadFile(certPath); err == nil {
+		r.CertPEM = string(b)
+	}
+	if b, err := os.ReadFile(keyPath); err == nil {
+		r.KeyPEM = string(b)
+	}
+	return r
+}
+
+// issue runs one ACME order for domains over HTTP-01 and writes the pair.
+func (a *acmeIssuer) issue(ctx context.Context, domains []string, certPath, keyPath string) error {
+	acctKey, err := a.accountKey()
+	if err != nil {
+		return err
+	}
+	client := &acme.Client{Key: acctKey, DirectoryURL: strings.TrimSpace(a.policy.DirectoryURL)}
+	if client.DirectoryURL == "" {
+		client.DirectoryURL = acme.LetsEncryptURL
+	}
+	acct := &acme.Account{}
+	if email := strings.TrimSpace(a.policy.Email); email != "" {
+		acct.Contact = []string{"mailto:" + email}
+	}
+	if _, err := client.Register(ctx, acct, acme.AcceptTOS); err != nil {
+		var ae *acme.Error
+		// Already registered for this key is fine.
+		if !errors.As(err, &ae) || ae.StatusCode != http.StatusConflict {
+			return fmt.Errorf("acme register: %w", err)
+		}
+	}
+
+	order, err := client.AuthorizeOrder(ctx, acme.DomainIDs(domains...))
+	if err != nil {
+		return fmt.Errorf("acme order: %w", err)
+	}
+	for _, zurl := range order.AuthzURLs {
+		authz, err := client.GetAuthorization(ctx, zurl)
+		if err != nil {
+			return fmt.Errorf("acme authz: %w", err)
+		}
+		if authz.Status == acme.StatusValid {
+			continue
+		}
+		var chal *acme.Challenge
+		for _, c := range authz.Challenges {
+			if c.Type == "http-01" {
+				chal = c
+				break
+			}
+		}
+		if chal == nil {
+			return fmt.Errorf("acme: %s offers no http-01 challenge", authz.Identifier.Value)
+		}
+		resp, err := client.HTTP01ChallengeResponse(chal.Token)
+		if err != nil {
+			return fmt.Errorf("acme challenge: %w", err)
+		}
+		stop, err := serveChallenge(chal.Token, resp)
+		if err != nil {
+			return fmt.Errorf("acme challenge serve: %w", err)
+		}
+		if _, err := client.Accept(ctx, chal); err != nil {
+			stop()
+			return fmt.Errorf("acme accept: %w", err)
+		}
+		_, werr := client.WaitAuthorization(ctx, zurl)
+		stop()
+		if werr != nil {
+			return fmt.Errorf("acme validate %s: %w", authz.Identifier.Value, werr)
+		}
+	}
+
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{DNSNames: domains}, leafKey)
+	if err != nil {
+		return err
+	}
+	der, _, err := client.CreateOrderCert(ctx, order.FinalizeURL, csr, true)
+	if err != nil {
+		return fmt.Errorf("acme finalize: %w", err)
+	}
+	var chain strings.Builder
+	for _, d := range der {
+		if err := pem.Encode(&chain, &pem.Block{Type: "CERTIFICATE", Bytes: d}); err != nil {
+			return err
+		}
+	}
+	keyDER, err := x509.MarshalECPrivateKey(leafKey)
+	if err != nil {
+		return err
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	return writePair(certPath, keyPath, []byte(chain.String()), keyPEM)
+}
+
+// accountKey keeps one ACME account per card in /var/lib/lasitan-acme.
+func (a *acmeIssuer) accountKey() (*ecdsa.PrivateKey, error) {
+	path := filepath.Join(acmeAcctDir, "account.key")
+	if b, err := os.ReadFile(path); err == nil {
+		if block, _ := pem.Decode(b); block != nil {
+			if k, err := x509.ParseECPrivateKey(block.Bytes); err == nil {
+				return k, nil
+			}
+		}
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(acmeAcctDir, 0700); err != nil {
+		return nil, err
+	}
+	body := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
+	if err := os.WriteFile(path, body, 0600); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
+// serveChallenge publishes a token twice: as a file under the nginx webroot
+// (works when nginx already serves :80) and on a temporary :80 listener (works
+// during the very first issuance, before our nginx is up).
+func serveChallenge(token, keyAuth string) (func(), error) {
+	dir := filepath.Join(core.NginxAcmeWebroot, ".well-known", "acme-challenge")
+	path := filepath.Join(dir, token)
+	fileErr := error(nil)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		fileErr = err
+	} else if err := os.WriteFile(path, []byte(keyAuth), 0644); err != nil {
+		fileErr = err
+	}
+
+	ln, lnErr := net.Listen("tcp", ":80")
+	var srv *http.Server
+	if lnErr == nil {
+		srv = &http.Server{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/.well-known/acme-challenge/"+token {
+					w.Header().Set("Content-Type", "text/plain")
+					_, _ = w.Write([]byte(keyAuth))
+					return
+				}
+				http.NotFound(w, r)
+			}),
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+		go func() { _ = srv.Serve(ln) }()
+	}
+	if fileErr != nil && srv == nil {
+		return func() {}, fmt.Errorf("no webroot (%v) and :80 is busy (%v)", fileErr, lnErr)
+	}
+	return func() {
+		if srv != nil {
+			_ = srv.Close()
+		}
+		_ = os.Remove(path)
+	}, nil
+}
+
+func writePair(certPath, keyPath string, certPEM, keyPEM []byte) error {
+	if err := os.MkdirAll(filepath.Dir(certPath), 0700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(certPath, certPEM, 0644); err != nil {
+		return err
+	}
+	return os.WriteFile(keyPath, keyPEM, 0600)
+}
+
+// writeSelfSigned keeps nginx startable while a real certificate is missing.
+func writeSelfSigned(base string, domains []string) error {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return err
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: domains[0]},
+		DNSNames:     domains,
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(acmePlaceholder),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return err
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return err
+	}
+	return writePair(base+".crt", base+".key",
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))
+}
+
+func readCertNotAfter(path string) (time.Time, bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return time.Time{}, false
+	}
+	block, _ := pem.Decode(b)
+	if block == nil {
+		return time.Time{}, false
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return time.Time{}, false
+	}
+	if time.Now().After(cert.NotAfter) {
+		return cert.NotAfter, false
+	}
+	return cert.NotAfter, true
+}
+
+// copyAcmeCerts carries already-issued certificates into a freshly built tree,
+// so writing config never throws away a valid certificate (and never drops the
+// key the running nginx is using).
+func copyAcmeCerts(dst string) error {
+	src := filepath.Join(core.NginxCertsDir, "acme")
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return nil
+	}
+	target := filepath.Join(dst, "certs", "acme")
+	if err := os.MkdirAll(target, 0700); err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasSuffix(name, ".crt") && !strings.HasSuffix(name, ".key") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(src, name))
+		if err != nil {
+			continue
+		}
+		mode := os.FileMode(0644)
+		if strings.HasSuffix(name, ".key") {
+			mode = 0600
+		}
+		if err := os.WriteFile(filepath.Join(target, name), b, mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func joinErr(a, b string) string {
+	switch {
+	case a == "":
+		return b
+	case b == "":
+		return a
+	default:
+		return a + "; " + b
+	}
+}

@@ -1,12 +1,14 @@
 import { requestApi } from "./requestApi";
-import type { NginxCert, NginxConfig, NginxView } from "../core/models";
+import { state } from "../core/state";
+import type { NginxConfig, NginxView } from "../core/models";
 
-/** Whole nginx surface: mother cards (with specs + last status) and certs. */
+/** Whole nginx surface: cards (with specs + last status), certs and the
+ * ACME policy that decides whether auto certificates are available. */
 export function GetNginx(): Promise<NginxView> {
   return requestApi<NginxView>("/api/nginx");
 }
 
-/** Store one mother's spec. `enabled:false` keeps sites but stops nginx. */
+/** Store one card's spec. `enabled:false` keeps sites but stops nginx. */
 export function PutNginxNode(nodeId: string, cfg: NginxConfig): Promise<NginxView> {
   return requestApi<NginxView>("/api/nginx/node?id=" + encodeURIComponent(nodeId), {
     method: "PUT",
@@ -14,22 +16,51 @@ export function PutNginxNode(nodeId: string, cfg: NginxConfig): Promise<NginxVie
   });
 }
 
-/** Forget this mother entirely (agent also removes its generated config). */
+/** Forget this card entirely (agent also removes its generated config). */
 export function DeleteNginxNode(nodeId: string): Promise<NginxView> {
   return requestApi<NginxView>("/api/nginx/node?id=" + encodeURIComponent(nodeId), {
     method: "DELETE",
   });
 }
 
-export function PostNginxCert(name: string, certPem: string, keyPem: string): Promise<NginxCert> {
-  return requestApi<NginxCert>("/api/nginx/certs", {
-    method: "POST",
-    body: JSON.stringify({ name, certPem, keyPem }),
-  });
-}
-
+/**
+ * Certificates are issued by the cards' built-in ACME client, so the library
+ * is read-only apart from deleting. There is no upload path on purpose: the
+ * private key never travels from the browser.
+ */
 export function DeleteNginxCert(id: string): Promise<{ ok: boolean }> {
   return requestApi<{ ok: boolean }>("/api/nginx/certs?id=" + encodeURIComponent(id), {
     method: "DELETE",
   });
+}
+
+/**
+ * Download one certificate as a zip (fullchain.pem + privkey.pem + README).
+ * Auth is a bearer token, so a plain anchor cannot be used: fetch with the
+ * header, then hand the blob to a temporary link.
+ */
+export async function DownloadNginxCert(id: string, name: string): Promise<void> {
+  const headers: Record<string, string> = {};
+  if (state.token) headers.Authorization = "Bearer " + state.token;
+  const res = await fetch("/api/nginx/certs?id=" + encodeURIComponent(id), { headers });
+  if (!res.ok) {
+    const text = await res.text();
+    let message = res.statusText;
+    try {
+      message = (JSON.parse(text) as { error?: string }).error || message;
+    } catch {
+      message = text || message;
+    }
+    throw new Error(message);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = (name || "certificate") + ".zip";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  // Give Safari a tick before revoking, otherwise the download aborts.
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

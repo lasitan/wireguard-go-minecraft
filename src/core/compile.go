@@ -71,6 +71,9 @@ type DesiredDefaults struct {
 	// NginxCerts is Master's certificate library, keyed by cert id. Rendering
 	// happens here so agents receive plain files instead of templates.
 	NginxCerts map[string]NginxCert
+	// NginxAcme is the built-in ACME policy (enabled, account email, directory,
+	// renew window and the domains an admin deleted from the library).
+	NginxAcme *NginxAcme
 }
 
 // CompileDesired builds the per-node desired config from the mesh table.
@@ -125,7 +128,7 @@ func CompileDesiredWithPlan(mesh *Mesh, plan *Plan, nodeID string, defaults Desi
 		Forwards:  []DesiredForward{},
 	}
 	if n.Nginx != nil {
-		rendered, err := RenderNginx(n.Nginx, defaults.NginxCerts, n.Name)
+		rendered, err := RenderNginx(n.Nginx, defaults.NginxCerts, defaults.NginxAcme, n.Name)
 		if err != nil {
 			return nil, fmt.Errorf("node %s nginx: %w", n.ID, err)
 		}
