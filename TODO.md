@@ -136,3 +136,42 @@
 
 - 【位置待指定】网络组数据是否要同步到 Master（多端一致），当前仅本地按指纹保存
 - 【位置待指定】第 4、5 项优先级是否需要调整
+
+---
+
+## 自升级链路（2026-12-18，v2.20.0）
+
+### ✅ Web 内点更新能真正无缝升级
+
+- 根因：`upgradeMaster` 调 `SpawnDetached` 时不带 release manifest，detached updater 在重启窗口里还要再访问一次 `api.github.com`；网络受限时命令直接失败，旧代码还会回「已是最新版本」把失败掩盖掉
+- 现在：manifest 一定随 `--release=` 传入；母卡先把本机安装包下到缓存、复制进 `/tmp/lasitan-cluster-update`，用 `--pkg-dir=` 交给 updater；装完即删，升级过程不再依赖外网
+- 拿不到版本信息时返回明确错误（带 `status.Error` + 手动升级提示），不再假成功
+- 升级状态落盘 `upgrade-state.json`，重启后的新进程 `reconcile()` 比对版本即判定 `done`，浏览器收到推送后自动刷新到新 UI
+
+### ✅ 升级回送改走 WS，HTTP 兜底
+
+- 新帧 `TypeUIUpgrade (0x4C)`，载荷 JSON `upgradeReport`（`key/name/phase/message/from/to/atMs`）
+- 状态唯一来源是母卡 `upgradeTracker`：agent ack 失败立即 `failed`，卡片带着新版本重连即 `done`，15 分钟未完成由 `sweep` 判 `failed`，完成后 10 分钟从报告里淡出
+- HTTP 兜底：`/api/version` 增加 `upgrades` 字段，`isLive()` 为假时前端 4s 轮询它（复用原 GET，没有新端点）
+- 前端 `UpgradeActions` 以推送为准，只在本地保留 15 分钟超时保险；母卡 `done` 后延时 1.8s 刷新
+
+### ✅ 访问不了 GitHub 的机器由母卡代下安装包
+
+- 新增 `src/master/updatefeed`：按资产名 single-flight 下载 + size/sha256 校验 + `http.ServeContent` 直出（支持 Range）
+- 票据机制：`?t=<32 位随机>` 绑定「一个 release 的资产集合」，30 分钟有效；不携带 agent token，也不允许当通用下载代理用
+- `UpdateCmd.PkgURL` 为尾部可选字段，旧卡片自动忽略，新旧混部安全
+- 取包顺序：本地 `--pkg-dir` → 母卡 `--pkg-url` → GitHub（带 `ghfast.top` 代理）；前两级失败只会打日志并回落，不让升级失败
+- 删除策略：全机组都取过包后 2 分钟删、无人取 20 分钟删、母卡启动 `Prune()` 清残留；卡片侧依旧是装完即删
+
+### ✅ 多台机器同一份安装包只下一份
+
+- `packageRelay` 智能判断：目标 ≥ 2 台，或任一目标地理在 CN（大概率访问不了 GitHub）→ 母卡代下；单机非 CN → 卡片直接走 GitHub，不占用母卡带宽
+- 一个请求只发一张票据，所有目标共用；`Ensure()` 的 single-flight 保证并发请求只触发一次外网下载（有测试用源站命中计数验证）
+
+---
+
+## 待补
+
+- 【位置待指定】网络组数据是否要同步到 Master（多端一致），当前仅本地按指纹保存
+- 【位置待指定】第 4、5 项优先级是否需要调整
+

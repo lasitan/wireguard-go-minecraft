@@ -13,6 +13,7 @@ import { warmEdgeGraph } from "../topology/BuildEdgeGraph";
 import { hydrateNodePositions } from "../topology/NodePositionStore";
 import { goHome } from "./FocusNav";
 import { isLive, startLive, stopLive } from "./LiveSocket";
+import { applyUpgradeReport } from "./UpgradeActions";
 import { startVersionPoll, stopVersionPoll } from "./VersionCheck";
 
 async function acceptToken(token: string) {
@@ -139,6 +140,7 @@ export function startPoll() {
   }
   startLive({
     mesh: onPushedMesh,
+    upgrade: applyUpgradeReport,
     authFailed: (message) => {
       logout();
       state.err = message;

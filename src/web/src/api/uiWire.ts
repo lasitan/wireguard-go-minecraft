@@ -16,6 +16,7 @@ export const MsgType = {
   UINodeStats: 0x49,
   UITrafficSub: 0x4a,
   UITraffic: 0x4b,
+  UIUpgrade: 0x4c,
 } as const;
 
 export const ErrCodeAuth = 401;

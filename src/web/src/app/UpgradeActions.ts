@@ -1,17 +1,17 @@
-import { GetNodeStats } from "../api/GetNodeStats";
-import { GetVersion } from "../api/GetVersion";
 import { UpgradeTargets } from "../api/UpgradeTargets";
 import { demoUpgrade } from "../core/demoVersion";
-import type { UpgradeRequest, UpgradeResult, UpgradeStatus } from "../core/models";
+import type { UpgradeReport, UpgradeRequest, UpgradeResult, UpgradeStatus } from "../core/models";
 import { notify, state } from "../core/state";
+import { isLive } from "./LiveSocket";
 import { loadVersion } from "./VersionCheck";
 
 export const MASTER_KEY = "master";
 
 const WATCH_MS = 4000;
-const GIVE_UP_MS = 6 * 60_000;
+const GIVE_UP_MS = 15 * 60_000;
 const RELOAD_DELAY_MS = 1800;
 let watchTimer: number | null = null;
+let reloadTimer: number | null = null;
 
 export function isUpgrading(key: string): boolean {
   const p = state.upgrades[key]?.phase;
@@ -41,7 +41,7 @@ function applyResult(key: string, r: UpgradeResult | undefined) {
   setStatus(key, r.ok ? { phase: "running", message: r.message || "升级进程已启动" } : { phase: "failed", message: r.message });
 }
 
-/** Asks the Master to start updaters, then watches until the new versions report in. */
+/** Asks the Master to start updaters, then follows the pushed report. */
 export async function startUpgrade(req: UpgradeRequest, knownVersions: Record<string, string> = {}) {
   const keys = targetKeys(req);
   if (!keys.length) return;
@@ -68,10 +68,41 @@ export async function startUpgrade(req: UpgradeRequest, knownVersions: Record<st
     const res = await UpgradeTargets({ master: keys.includes(MASTER_KEY), nodeIds, force: req.force });
     nodeIds.forEach((id) => applyResult(id, res.agents.find((a) => a.nodeId === id)));
     if (keys.includes(MASTER_KEY)) applyResult(MASTER_KEY, res.master);
+    applyUpgradeReport(res.upgrade);
   } catch (e) {
     keys.forEach((k) => setStatus(k, { phase: "failed", message: (e as Error).message }));
   }
   ensureWatch();
+}
+
+/**
+ * Folds the Master's report into local state. The Master is the authority on
+ * every upgrade it started, so a pushed "running/done/failed" always wins over
+ * the optimistic state set by the click.
+ */
+export function applyUpgradeReport(r: UpgradeReport | null | undefined) {
+  if (!r?.targets?.length) return;
+  let changed = false;
+  let masterDone = false;
+  const next = { ...state.upgrades };
+  for (const t of r.targets) {
+    const cur = next[t.key];
+    if (!cur || cur.phase !== t.phase || cur.message !== t.message || cur.at !== t.atMs) {
+      next[t.key] = { phase: t.phase, message: t.message, from: t.from || cur?.from || "", at: t.atMs };
+      changed = true;
+    }
+    if (t.key === MASTER_KEY && t.phase === "done" && cur?.phase !== "done") masterDone = true;
+  }
+  if (!changed) return;
+  state.upgrades = next;
+  notify();
+  if (masterDone) reloadSoon();
+}
+
+/** The Master came back with a new version: reload onto the new UI build. */
+function reloadSoon() {
+  if (reloadTimer != null || state.demo) return;
+  reloadTimer = window.setTimeout(() => location.reload(), RELOAD_DELAY_MS);
 }
 
 function ensureWatch() {
@@ -79,52 +110,37 @@ function ensureWatch() {
   watchTimer = window.setInterval(() => void watchTick(), WATCH_MS);
 }
 
+/**
+ * Local safety net: a target whose upgrade never reports back fails after
+ * GIVE_UP_MS. While the socket is up progress arrives by push, so nothing is
+ * polled; with the socket down /api/version carries the same report.
+ */
 async function watchTick() {
-  const running = Object.entries(state.upgrades).filter(([, s]) => s.phase === "running");
+  const running = Object.entries(state.upgrades).filter(([, s]) => s.phase === "running" || s.phase === "sending");
   if (!running.length) {
     if (watchTimer != null) clearInterval(watchTimer);
     watchTimer = null;
     return;
   }
-  let agentDone = false;
-  await Promise.all(
-    running.map(async ([key, s]) => {
-      if (Date.now() - s.at > GIVE_UP_MS) {
-        setStatus(key, { phase: "failed", message: `等待超时：请到该机器查看升级日志（${s.message}）` });
-        return;
-      }
-      if (key === MASTER_KEY) return watchMaster(s);
-      agentDone = (await watchAgent(key, s)) || agentDone;
-    }),
-  );
-  if (agentDone) void loadVersion().catch(() => {});
+  running.forEach(([key, s]) => {
+    if (Date.now() - s.at > GIVE_UP_MS) setStatus(key, { phase: "failed", message: `等待超时：请到该机器查看升级日志（${s.message}）` });
+  });
+  if (isLive()) return;
+  await pollFallback();
 }
 
-async function watchMaster(s: UpgradeStatus) {
+async function pollFallback() {
   try {
-    const v = await GetVersion();
-    if (v.current && v.current !== s.from) {
-      setStatus(MASTER_KEY, { phase: "done", message: `已升级到 v${v.current}，即将刷新页面` });
-      window.setTimeout(() => location.reload(), RELOAD_DELAY_MS);
-    }
+    await loadVersion();
   } catch {
-    setStatus(MASTER_KEY, { message: "Master 重启中…" });
+    if (state.upgrades[MASTER_KEY]?.phase === "running") setStatus(MASTER_KEY, { message: "Master 重启中…" });
+    return;
   }
-}
-
-async function watchAgent(id: string, s: UpgradeStatus): Promise<boolean> {
-  try {
-    const st = await GetNodeStats(id);
-    if (st.link !== "grpc" && st.link !== "ws") {
-      setStatus(id, { message: "Agent 重启中…" });
-      return false;
-    }
-    if (st.agentVersion && st.agentVersion !== s.from) {
-      setStatus(id, { phase: "done", message: `已升级到 v${st.agentVersion}` });
-      return true;
-    }
-  } catch {
-    /* transient; retry next tick */
+  applyUpgradeReport(state.version?.upgrades);
+  // Belt and braces when the Master predates the report: version comparison.
+  const master = state.upgrades[MASTER_KEY];
+  if (master?.phase === "running" && state.version?.current && state.version.current !== master.from) {
+    setStatus(MASTER_KEY, { phase: "done", message: `已升级到 v${state.version.current}，即将刷新页面` });
+    reloadSoon();
   }
-  return false;
 }

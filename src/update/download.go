@@ -17,7 +17,12 @@ var downloadClient = &http.Client{Timeout: 10 * time.Minute}
 
 // Download saves an asset to dir and verifies its size and sha256 digest.
 func Download(ctx context.Context, a Asset, dir string, progress io.Writer) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, Proxied(a.URL), nil)
+	return downloadURL(ctx, Proxied(a.URL), a, dir, progress)
+}
+
+// downloadURL fetches url into dir, checking it against a's size and digest.
+func downloadURL(ctx context.Context, url string, a Asset, dir string, progress io.Writer) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
 	}
@@ -68,6 +73,30 @@ func Download(ctx context.Context, a Asset, dir string, progress io.Writer) (str
 	}
 	ok = true
 	return path, nil
+}
+
+// verifyFile checks a package the Master already downloaded against the
+// release's size and sha256, so a stale or truncated cache never gets installed.
+func verifyFile(path string, a Asset) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return err
+	}
+	if a.Size > 0 && n != a.Size {
+		return fmt.Errorf("%s 大小不符（%d 字节，应为 %d）", a.Name, n, a.Size)
+	}
+	if a.SHA256 != "" {
+		if got := hex.EncodeToString(h.Sum(nil)); !strings.EqualFold(got, a.SHA256) {
+			return fmt.Errorf("%s 校验失败（sha256 不符）", a.Name)
+		}
+	}
+	return nil
 }
 
 // ReplaceExecutable atomically swaps exe for the file at newPath.

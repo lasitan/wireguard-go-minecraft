@@ -158,7 +158,7 @@ func (c *wsClient) session(ctx context.Context, transport string, dial dialFunc)
 			var cmd wire.UpdateCmd
 			_ = cmd.Unmarshal(f.Payload)
 			ack := wire.UpdateAck{OK: true}
-			note, err := update.SpawnDetached(update.SpawnOptions{Force: cmd.Force, Proxy: cmd.Proxy, Release: cmd.Release})
+			note, err := update.SpawnDetached(update.SpawnOptions{Force: cmd.Force, Proxy: cmd.Proxy, Release: cmd.Release, PkgURL: cmd.PkgURL})
 			if err != nil {
 				ack.OK, ack.Message = false, err.Error()
 			} else {

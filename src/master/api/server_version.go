@@ -24,6 +24,9 @@ type versionView struct {
 	ReleasesURL    string          `json:"releasesUrl"`
 	Commands       updateCommands  `json:"commands"`
 	OutdatedAgents []outdatedAgent `json:"outdatedAgents"`
+	// Upgrades mirrors the pushed TypeUIUpgrade report, so a browser without a
+	// socket still follows a web-triggered upgrade over plain HTTP.
+	Upgrades upgradeReport `json:"upgrades"`
 }
 
 func updateCommandSet() updateCommands {
@@ -65,6 +68,7 @@ func (s *Server) versionView() versionView {
 		ReleasesURL:    update.ReleasesURL,
 		Commands:       updateCommandSet(),
 		OutdatedAgents: []outdatedAgent{},
+		Upgrades:       s.upgrades.report(),
 	}
 	if target != "" {
 		m := s.store.Snapshot()

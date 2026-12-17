@@ -10,7 +10,7 @@ import {
   MsgType,
   type Presence,
 } from "../api/uiWire";
-import type { Mesh, Meta, NodeStats, TrafficSeries, VersionInfo } from "../core/models";
+import type { Mesh, Meta, NodeStats, TrafficSeries, UpgradeReport, VersionInfo } from "../core/models";
 import { notify, state } from "../core/state";
 import { isOnline } from "../utils/isOnline";
 
@@ -20,6 +20,7 @@ const RETRY_MAX_MS = 15_000;
 
 type Handlers = {
   mesh: (m: Mesh) => void;
+  upgrade: (r: UpgradeReport) => void;
   authFailed: (message: string) => void;
 };
 
@@ -199,6 +200,9 @@ function onFrame(buf: ArrayBuffer) {
       trafficWatchers.get(trafficKey(s.nodeId, s.range))?.forEach((fn) => fn(s));
       return;
     }
+    case MsgType.UIUpgrade:
+      handlers?.upgrade(decodeJSON<UpgradeReport>(f.payload));
+      return;
   }
 }
 

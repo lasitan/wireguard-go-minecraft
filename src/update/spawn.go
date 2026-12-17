@@ -28,6 +28,12 @@ type SpawnOptions struct {
 	// Release is a manifest from Release.Manifest; when set the updater skips
 	// the api.github.com lookup.
 	Release []byte
+	// PkgURL is the Master's package relay (see SetPackageURL). When set the
+	// updater downloads from the Master instead of GitHub.
+	PkgURL string
+	// PkgDir holds packages already downloaded for this host (see
+	// SetPackageDir); the updater installs from there without any download.
+	PkgDir string
 }
 
 // SpawnDetached starts `lasitan-cluster update` in a process that outlives this
@@ -57,6 +63,12 @@ func SpawnDetached(opts SpawnOptions) (string, error) {
 		if path, err := writeManifest(opts.Release); err == nil {
 			args = append(args, "--release="+path)
 		}
+	}
+	if p := strings.TrimSpace(opts.PkgURL); p != "" {
+		args = append(args, "--pkg-url="+p)
+	}
+	if d := strings.TrimSpace(opts.PkgDir); d != "" {
+		args = append(args, "--pkg-dir="+d)
 	}
 	note, err := spawnDetached(exe, args)
 	if err != nil {

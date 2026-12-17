@@ -34,6 +34,7 @@ const (
 	uiDirtyMeta
 	uiDirtyVersion
 	uiDirtyPresence
+	uiDirtyUpgrade
 )
 
 // uiHub pushes Master state to admin browsers over a binary WebSocket:
@@ -78,6 +79,7 @@ func (u *uiHub) meshChanged()     { u.mark(uiDirtyMesh | uiDirtyVersion) }
 func (u *uiHub) metaChanged()     { u.mark(uiDirtyMeta) }
 func (u *uiHub) versionChanged()  { u.mark(uiDirtyVersion) }
 func (u *uiHub) presenceChanged() { u.mark(uiDirtyPresence | uiDirtyVersion) }
+func (u *uiHub) upgradeChanged()  { u.mark(uiDirtyUpgrade | uiDirtyVersion) }
 
 func (u *uiHub) count() int {
 	u.mu.Lock()
@@ -142,11 +144,16 @@ func (u *uiHub) flush(bits uint32) {
 	if bits&uiDirtyPresence != 0 {
 		u.broadcast(u.presenceFrame(u.s.store.Snapshot()))
 	}
+	if bits&uiDirtyUpgrade != 0 {
+		u.broadcast(u.upgradeFrame())
+	}
 }
 
 // periodic pushes live traffic/presence and catches mesh changes made
 // outside the admin API (public IPs, GeoIP, cluster standby).
 func (u *uiHub) periodic() {
+	// Stalled upgrades fail on their own so no browser waits forever.
+	u.s.upgrades.sweep(time.Now())
 	if u.count() == 0 {
 		return
 	}
@@ -228,6 +235,10 @@ func (u *uiHub) metaFrame() []byte {
 
 func (u *uiHub) versionFrame() []byte {
 	return jsonFrame(wire.TypeUIVersion, u.s.versionView())
+}
+
+func (u *uiHub) upgradeFrame() []byte {
+	return jsonFrame(wire.TypeUIUpgrade, u.s.upgrades.report())
 }
 
 func (u *uiHub) nodeStatsFrame(id string) []byte {
@@ -341,6 +352,7 @@ func (u *uiHub) serveWS(w http.ResponseWriter, r *http.Request) {
 		meshFrame(m),
 		u.metaFrame(),
 		u.versionFrame(),
+		u.upgradeFrame(),
 		u.presenceFrame(m),
 	}
 	for _, b := range initial {

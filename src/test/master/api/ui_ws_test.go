@@ -77,7 +77,7 @@ func TestUIWebSocketPushes(t *testing.T) {
 	defer cancel()
 	ws := dialUI(t, ctx, c.base, c.token)
 
-	for _, want := range []wire.MsgType{wire.TypeUIHelloAck, wire.TypeUIMesh, wire.TypeUIMeta, wire.TypeUIVersion, wire.TypeUIPresence} {
+	for _, want := range []wire.MsgType{wire.TypeUIHelloAck, wire.TypeUIMesh, wire.TypeUIMeta, wire.TypeUIVersion, wire.TypeUIUpgrade, wire.TypeUIPresence} {
 		f := readUI(t, ctx, ws)
 		if f.Type != want {
 			t.Fatalf("initial frame type %d, want %d", f.Type, want)

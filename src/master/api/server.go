@@ -27,6 +27,7 @@ import (
 	"golang.zx2c4.com/wireguard/src/master/stats"
 	"golang.zx2c4.com/wireguard/src/master/store"
 	"golang.zx2c4.com/wireguard/src/master/ui"
+	"golang.zx2c4.com/wireguard/src/master/updatefeed"
 
 	"golang.zx2c4.com/wireguard/src/core"
 	"golang.zx2c4.com/wireguard/src/core/config"
@@ -44,6 +45,8 @@ type Server struct {
 	hub        *hub.Hub
 	geo        *geoip.GeoIP
 	updates    *update.Checker
+	pkgs       *updatefeed.Service
+	upgrades   *upgradeTracker
 	paths      *pathsel.Selector
 	relay      *relay.Service
 	ui         *uiHub
@@ -91,9 +94,12 @@ func NewServer(cfg config.MasterConfig) (*Server, error) {
 		hub:        agentHub,
 		geo:        geo,
 		updates:    update.NewChecker(6*time.Hour, cfg.DisableUpdateCheck),
+		pkgs:       newPackageFeed(cfg.DataDir),
 		relay:      relaySvc,
 	}
 	s.ui = newUIHub(s)
+	s.upgrades = newUpgradeTracker(s)
+	s.upgrades.changed = s.ui.upgradeChanged
 	// The agent control channel is also served over gRPC on the very same
 	// listener (h2c / ALPN), so no extra port or firewall rule is needed.
 	s.grpc = grpclink.NewServer(agentHub.GRPCHandler(),
@@ -109,7 +115,12 @@ func NewServer(cfg config.MasterConfig) (*Server, error) {
 		relaySvc.Sync()
 		s.ui.meshChanged()
 	}}
-	agentHub.OnConnChange = s.ui.presenceChanged
+	agentHub.OnConnChange = func() {
+		s.ui.presenceChanged()
+		// An agent that reconnects with its new version has finished upgrading;
+		// that is what turns a web-triggered upgrade into a pushed "done".
+		s.upgrades.observeAgents()
+	}
 	s.updates.OnChange = s.ui.versionChanged
 	return s, nil
 }
@@ -135,6 +146,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/agent/config", s.handleAgentConfig)
 	mux.HandleFunc("/api/agent/whoami", s.handleAgentWhoami)
 	mux.HandleFunc("/api/agent/ws", s.hub.ServeWS)
+	mux.HandleFunc("/api/agent/update/pkg", s.handleAgentUpdatePkg)
 	mux.HandleFunc("/api/ui/ws", s.ui.serveWS)
 	mux.HandleFunc("/api/meta", s.handleMeta)
 	mux.HandleFunc("/api/nginx", s.handleNginx)
@@ -196,6 +208,11 @@ func (s *Server) ListenAndServe() error {
 	go s.paths.Run(stop)
 	go s.relay.Run(stop)
 	go s.ui.run(stop)
+	// Packages from a previous run have no live ticket: drop them on start.
+	s.pkgs.Prune()
+	go s.pkgs.Run(stop)
+	// Settle self-updates written by the previous process before serving.
+	s.upgrades.reconcile()
 	fmt.Fprintf(os.Stderr, "lasitan-cluster master: listening on %s (data %s)\n", s.cfg.Listen, s.cfg.DataDir)
 	if s.cfg.TLSCert != "" && s.cfg.TLSKey != "" {
 		// TLS listeners negotiate h2 through ALPN, so gRPC works unchanged.

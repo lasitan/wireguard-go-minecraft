@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-const updateUsage = "Usage: lasitan-cluster update [--check] [--force] [--proxy=URL]"
+const updateUsage = "Usage: lasitan-cluster update [--check] [--force] [--proxy=URL] [--release=FILE] [--pkg-url=URL] [--pkg-dir=DIR]"
 
 // ApplyFunc installs rel over the running executable exe (platform specific).
 type ApplyFunc func(ctx context.Context, rel *Release, exe string) error
@@ -33,6 +33,10 @@ func RunCommand(args []string, ensureElevated func() error, apply ApplyFunc) err
 			}
 		case strings.HasPrefix(a, "--release="):
 			manifestPath = strings.TrimPrefix(a, "--release=")
+		case strings.HasPrefix(a, "--pkg-url="):
+			SetPackageURL(strings.TrimPrefix(a, "--pkg-url="))
+		case strings.HasPrefix(a, "--pkg-dir="):
+			SetPackageDir(strings.TrimPrefix(a, "--pkg-dir="))
 		default:
 			return fmt.Errorf("unknown flag %q\n%s", a, updateUsage)
 		}
@@ -81,11 +85,29 @@ func RunCommand(args []string, ensureElevated func() error, apply ApplyFunc) err
 	return nil
 }
 
-// DownloadAsset fetches the named release asset into dir, logging the URL.
+// DownloadAsset fetches the named release asset into dir, preferring the
+// Master-hosted copy when the Master offered one (--pkg-url) and falling back
+// to GitHub so a single relay failure never blocks an upgrade.
 func DownloadAsset(ctx context.Context, rel *Release, name, dir string) (string, error) {
 	a, ok := rel.Asset(name)
 	if !ok {
 		return "", fmt.Errorf("release %s has no asset %s", rel.Tag, name)
+	}
+	if p := packageFile(name); p != "" {
+		fmt.Fprintf(os.Stderr, "lasitan-cluster: 使用主控已下载的安装包 %s\n", p)
+		if err := verifyFile(p, a); err != nil {
+			fmt.Fprintf(os.Stderr, "lasitan-cluster: %v，改为在线下载\n", err)
+		} else {
+			return p, nil
+		}
+	}
+	if u := packageURLFor(name); u != "" {
+		fmt.Fprintf(os.Stderr, "lasitan-cluster: 从主控下载 %s\n", name)
+		path, err := downloadURL(ctx, u, a, dir, os.Stderr)
+		if err == nil {
+			return path, nil
+		}
+		fmt.Fprintf(os.Stderr, "lasitan-cluster: 主控下载失败（%v），改为 GitHub 下载\n", err)
 	}
 	fmt.Fprintf(os.Stderr, "lasitan-cluster: 下载 %s（保存到 %s）\n", Proxied(a.URL), dir)
 	return Download(ctx, a, dir, os.Stderr)

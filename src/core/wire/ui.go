@@ -22,6 +22,9 @@ const (
 	// Master pushes the curve, so the panel stops re-requesting it over HTTP.
 	TypeUITrafficSub MsgType = 0x4A // UI -> Master: UITrafficSub
 	TypeUITraffic    MsgType = 0x4B // Master -> UI: JSON traffic series
+	// Upgrade progress: Master pushes the state of every self-update it started
+	// (JSON upgrade report), so the browser no longer polls /api/version.
+	TypeUIUpgrade MsgType = 0x4C // Master -> UI: JSON upgrade report
 )
 
 // MaxPresenceNodes bounds a Presence frame.

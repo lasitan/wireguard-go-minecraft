@@ -9,3 +9,4 @@ lasitan-cluster
 *.exe
 **/node_modules/
 /src/web/.vite/
+.git-commit-msg.txt

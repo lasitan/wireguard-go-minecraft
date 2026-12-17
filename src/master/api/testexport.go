@@ -30,6 +30,9 @@ func IsBanableAuthIP(ip string) bool {
 
 type NodeStatsView = nodeStatsView
 type VersionView = versionView
+type UpgradeResult = upgradeResult
+type UpgradeReport = upgradeReport
+type UpgradeTarget = upgradeTarget
 
 func (s *Server) Store() *store.Store {
 	return s.store

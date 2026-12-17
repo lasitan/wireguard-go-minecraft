@@ -47,6 +47,7 @@ cd src\web
 | 主题 | 文档 / 代码 |
 | --- | --- |
 | 卡片 ↔ 母卡控制通道（gRPC 默认 / WS / HTTP 兜底）、前端 WS 推送 | `docs/transport.md` |
+| Web 一键升级、WS 回送状态、母卡代下安装包 | `docs/upgrade.md` |
 | nginx 与 ACME 证书 | `docs/nginx.md` |
 | UI 设计语言 | `docs/ui-design.md` |
 | UI 性能函数级方案 | `docs/ui-performance.md` |

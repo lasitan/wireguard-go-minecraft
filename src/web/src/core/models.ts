@@ -202,6 +202,8 @@ export type VersionInfo = {
   releasesUrl: string;
   commands: UpdateCommands;
   outdatedAgents: OutdatedAgent[];
+  /** Pushed over the UI socket; mirrored here so HTTP polling still sees it. */
+  upgrades?: UpgradeReport;
 };
 
 export type AgentInstallCommands = {
@@ -213,7 +215,19 @@ export type AgentInstallCommands = {
 
 export type UpgradeRequest = { master?: boolean; nodeIds?: string[]; outdated?: boolean; force?: boolean };
 export type UpgradeResult = { nodeId?: string; name?: string; ok: boolean; message: string };
-export type UpgradeResponse = { master?: UpgradeResult; agents: UpgradeResult[] };
+
+/** One machine in the Master's upgrade report (key = node id or "master"). */
+export type UpgradeTarget = {
+  key: string;
+  name?: string;
+  phase: "running" | "done" | "failed";
+  message: string;
+  from?: string;
+  to?: string;
+  atMs: number;
+};
+export type UpgradeReport = { targets: UpgradeTarget[]; atMs: number };
+export type UpgradeResponse = { master?: UpgradeResult; agents: UpgradeResult[]; upgrade?: UpgradeReport };
 
 /** sending → running (updater started, waiting for the new version) → done | failed */
 export type UpgradePhase = "sending" | "running" | "done" | "failed";
