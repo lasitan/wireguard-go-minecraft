@@ -72,6 +72,22 @@
 
 ---
 
+## 升级流程（2026-12-17，v2.17.0）
+
+### ✅ 更新包改下到 /tmp，装完即删
+
+- 新增 `update.DownloadDir()`：统一 `/tmp/lasitan-cluster-update`（unix 硬编码 `/tmp` 且不看 `TMPDIR`；windows 用 `%TEMP%`）。旧行为是 `filepath.Dir(exe)`，root 手工部署时就是 `/root`
+- 新增 `update.InstallBinary()`：`/tmp` 常与安装目录不同文件系统，`rename` 不能跨设备，所以先复制到 `exe.new` 再同目录原子替换
+- deb 分支：`dpkg -i` 返回后立即删除安装包并打印路径；二进制分支：替换后删除下载的临时文件
+- 新增 `update.CleanupDownloads()`：启动时清理下载目录里 10 分钟以上的残留。阈值是为了避免 `dpkg` 触发服务重启的瞬间误删它正在读取的包
+
+### ⚠️ 本版一次性：清除 /root 遗留更新包
+
+- `src/update/legacy_root.go` 扫 `/root`，只删 `.lasitan-update-*`、`lasitan-cluster_*.deb`、`lasitan-cluster-*.deb`、`lasitan-cluster-linux-*` / `-windows10-*`、`lasitan-cluster.new` / `.old`；已安装的 `lasitan-cluster` 本体不在匹配范围内
+- **下个版本（2.18.0）必须删除整个 `legacy_root.go`，并去掉 `src/main.go` 里的 `update.CleanupLegacyRoot()` 调用**
+
+---
+
 ## 待补
 
 - 【位置待指定】网络组数据是否要同步到 Master（多端一致），当前仅本地按指纹保存

@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -22,21 +21,20 @@ func applyUpdate(ctx context.Context, rel *update.Release, exe string) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := update.DownloadAsset(ctx, rel, name, filepath.Dir(exe))
+	tmp, err := update.DownloadAsset(ctx, rel, name, update.DownloadDir())
 	if err != nil {
 		return err
 	}
+	defer os.Remove(tmp)
 
 	m, err := mgr.Connect()
 	if err != nil {
-		_ = os.Remove(tmp)
 		return fmt.Errorf("connect service manager: %w", err)
 	}
 	defer m.Disconnect()
 
 	running := stopOwnServices(m)
-	if err := update.ReplaceExecutable(exe, tmp); err != nil {
-		_ = os.Remove(tmp)
+	if err := update.InstallBinary(exe, tmp); err != nil {
 		startServices(m, running)
 		return err
 	}

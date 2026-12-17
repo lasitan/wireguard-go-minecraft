@@ -73,7 +73,9 @@ func SpawnDetached(opts SpawnOptions) (string, error) {
 }
 
 func writeManifest(b []byte) (string, error) {
-	f, err := os.CreateTemp("", "lasitan-release-*.json")
+	// Keep every updater scratch file in one directory so nothing lands in the
+	// binary's own folder (see DownloadDir).
+	f, err := os.CreateTemp(DownloadDir(), "lasitan-release-*.json")
 	if err != nil {
 		return "", err
 	}

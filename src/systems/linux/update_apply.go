@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 
 	"golang.zx2c4.com/wireguard/src/update"
@@ -16,21 +15,28 @@ import (
 const dpkgList = "/var/lib/dpkg/info/lasitan-cluster.list"
 
 func applyUpdate(ctx context.Context, rel *update.Release, exe string) error {
+	// Both branches download into /tmp (see update.DownloadDir); packages must
+	// not land next to the binary, which is /root for a root-run install.
+	dir := update.DownloadDir()
 	if dpkgManaged(exe) {
 		name, err := update.DebAssetName(rel.Version)
 		if err != nil {
 			return err
 		}
-		deb, err := update.DownloadAsset(ctx, rel, name, os.TempDir())
+		deb, err := update.DownloadAsset(ctx, rel, name, dir)
 		if err != nil {
 			return err
 		}
 		defer os.Remove(deb)
-		// postinst restarts lasitan-cluster@* and the master unit.
+		// postinst restarts lasitan-cluster@* and the master unit. The package
+		// must stay until dpkg finishes reading it, so the delete comes after.
 		cmd := exec.CommandContext(ctx, "dpkg", "-i", deb)
 		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("dpkg -i: %w", err)
+		}
+		if err := os.Remove(deb); err == nil {
+			fmt.Fprintf(os.Stderr, "lasitan-cluster: 已删除安装包 %s\n", deb)
 		}
 		return nil
 	}
@@ -39,12 +45,12 @@ func applyUpdate(ctx context.Context, rel *update.Release, exe string) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := update.DownloadAsset(ctx, rel, name, filepath.Dir(exe))
+	tmp, err := update.DownloadAsset(ctx, rel, name, dir)
 	if err != nil {
 		return err
 	}
-	if err := update.ReplaceExecutable(exe, tmp); err != nil {
-		_ = os.Remove(tmp)
+	defer os.Remove(tmp)
+	if err := update.InstallBinary(exe, tmp); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "lasitan-cluster: 已替换 %s\n", exe)

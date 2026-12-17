@@ -18,6 +18,9 @@ import (
 func main() {
 	update.SetCurrent(version.Version)
 	update.CleanupOld()
+	update.CleanupDownloads()
+	// 本版本一次性清理 /root 下遗留的更新包；下个版本删除这一行和 legacy_root.go。
+	update.CleanupLegacyRoot()
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
 		fmt.Print(versionText())
 		return

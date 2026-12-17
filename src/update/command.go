@@ -87,7 +87,7 @@ func DownloadAsset(ctx context.Context, rel *Release, name, dir string) (string,
 	if !ok {
 		return "", fmt.Errorf("release %s has no asset %s", rel.Tag, name)
 	}
-	fmt.Fprintf(os.Stderr, "lasitan-cluster: 下载 %s\n", Proxied(a.URL))
+	fmt.Fprintf(os.Stderr, "lasitan-cluster: 下载 %s（保存到 %s）\n", Proxied(a.URL), dir)
 	return Download(ctx, a, dir, os.Stderr)
 }
 
