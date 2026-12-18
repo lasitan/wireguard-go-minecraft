@@ -221,6 +221,34 @@
 
 ---
 
+## 修复升级后 Web 反复刷新（2026-12-18，v2.21.1）
+
+### ✅ 现象
+
+母卡自升级完成、新页面打开后控制台每约 2 秒整体刷新一次，永远停不下来。
+
+### ✅ 根因
+
+- `upgradeForget = 10 * time.Minute`：`done` 报告要留 10 分钟才被 `sweep()` 删掉
+- `ui_ws.go` 的 `upgradeFrame()` 在**每个新连接**的首帧快照里都带上它
+- 前端 `applyUpgradeReport` 判的是 `cur?.phase !== "done"`，而刷新后模块级 `state.upgrades` 是空的（`cur` 为 `undefined`）→ 陈旧 `done` 被当成「刚完成」→ 1.8s 后 `location.reload()` → 状态再清空 → 再收 `done`，闭环
+
+### ✅ 修法
+
+- `app/UpgradeActions.ts`：只有 `cur?.phase === "running" || "sending"` 时才认为母卡刚完成，即**只刷新本页亲眼看着跑完的那次升级**
+- `reloadSoon(atMs)`：按完成时间戳用 `sessionStorage[lasitan_upgrade_reloaded]` 去重（模块状态不跨刷新、sessionStorage 跨刷新存活），同一事件最多刷一次；`try/catch` 兼容无存储的隐私模式
+- `pollFallback()` 的版本比对兜底分支改走同一个去重入口
+- `master/api/upgrade_state.go`：`reconcile()` 的 done 文案去掉「，页面即将刷新」（新页不会再自动刷新，原话会骗人）
+- 文档：`docs/upgrade.md` §3 记下这条约束，避免以后又把「收到 done」当「刚完成」
+
+### ✅ 验证（桩 Master + 无头 Edge 数导航次数）
+
+- 旧产物、已有完成报告场景：14s 内 9 次导航（每 2s 一次），与线上症状一致
+- 新产物、同一场景：16s 内 2 次导航（首次加载 + 播种 token 的重载），之后 0 次
+- 新产物、亲历 `running → done` 场景：20s 内 3 次导航，即恰好刷新一次，且刷新后收到 `done` 不再刷
+
+---
+
 ## 待补
 
 - 【位置待指定】网络组数据是否要同步到 Master（多端一致），当前仅本地按指纹保存

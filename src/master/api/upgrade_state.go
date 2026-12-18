@@ -197,7 +197,7 @@ func (t *upgradeTracker) reconcile() {
 		if key == masterKey {
 			switch {
 			case v.To != "" && !update.Newer(v.To, cur):
-				v.Phase, v.Message, v.AtMs = upgradeDone, "已升级到 v"+cur+"，页面即将刷新", nowMs()
+				v.Phase, v.Message, v.AtMs = upgradeDone, "已升级到 v"+cur, nowMs()
 			case time.Since(time.UnixMilli(v.AtMs)) > masterRestartGrace:
 				v.Phase, v.Message, v.AtMs = upgradeFailed, "升级未生效，Master 仍为 v"+cur, nowMs()
 			default:

@@ -42,7 +42,7 @@
 - 完成判定：卡片重连后 Hello 带的版本 ≥ `to` → `done`（`observeAgents`）；母卡重启后版本比对 → `done`（`reconcile`）
 - 失败判定：agent ack 失败立即 `failed`；15 分钟没等到新版本 → `failed`（`uiHub.periodic` 里 `sweep`）
 - HTTP 兜底：`GET /api/version` 增加 `upgrades` 字段（同一份 `upgradeReport`）。前端 `isLive()` 为假时 4s 轮询它，走的还是原来那条 GET
-- 前端：`app/UpgradeActions.ts` 用 `applyUpgradeReport` 合并推送（母卡结论覆盖点击时的乐观状态），母卡 `done` 时延时 1.8s 刷新页面；本地只保留「15 分钟超时」这一道保险
+- 前端：`app/UpgradeActions.ts` 用 `applyUpgradeReport` 合并推送（母卡结论覆盖点击时的乐观状态）；**只有本页亲历 `running|sending → done` 才刷新**（母卡做完 10 分钟内仍会把这个 `done` 推给每个新连接，若把陈旧结论当「刚完成」就会无限刷新），同一 `atMs` 用 `sessionStorage` 去重，最多刷一次；本地只保留「15 分钟超时」这一道保险
 
 ## 4. 母卡代下安装包：一台机器一份，多台也只下一份
 

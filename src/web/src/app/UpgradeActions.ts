@@ -10,6 +10,8 @@ export const MASTER_KEY = "master";
 const WATCH_MS = 4000;
 const GIVE_UP_MS = 15 * 60_000;
 const RELOAD_DELAY_MS = 1800;
+/** Remembers which completion already reloaded this tab. */
+const RELOADED_KEY = "lasitan_upgrade_reloaded";
 let watchTimer: number | null = null;
 let reloadTimer: number | null = null;
 
@@ -83,7 +85,7 @@ export async function startUpgrade(req: UpgradeRequest, knownVersions: Record<st
 export function applyUpgradeReport(r: UpgradeReport | null | undefined) {
   if (!r?.targets?.length) return;
   let changed = false;
-  let masterDone = false;
+  let masterDone = 0;
   const next = { ...state.upgrades };
   for (const t of r.targets) {
     const cur = next[t.key];
@@ -91,17 +93,40 @@ export function applyUpgradeReport(r: UpgradeReport | null | undefined) {
       next[t.key] = { phase: t.phase, message: t.message, from: t.from || cur?.from || "", at: t.atMs };
       changed = true;
     }
-    if (t.key === MASTER_KEY && t.phase === "done" && cur?.phase !== "done") masterDone = true;
+    // Only a transition this page actually watched may reload it: the Master
+    // keeps a finished report for ten minutes, so a freshly opened tab that
+    // treats a stale "done" as "just finished" would reload in a loop.
+    if (t.key === MASTER_KEY && t.phase === "done" && (cur?.phase === "running" || cur?.phase === "sending")) {
+      masterDone = t.atMs;
+    }
   }
   if (!changed) return;
   state.upgrades = next;
   notify();
-  if (masterDone) reloadSoon();
+  if (masterDone > 0) reloadSoon(masterDone);
 }
 
-/** The Master came back with a new version: reload onto the new UI build. */
-function reloadSoon() {
+/**
+ * The Master came back with a new version: reload onto the new UI build.
+ *
+ * `atMs` identifies one completion; a tab reloads at most once for it, even
+ * across the reload itself (sessionStorage survives, module state does not).
+ */
+function reloadSoon(atMs: number) {
   if (reloadTimer != null || state.demo) return;
+  const stamp = String(atMs);
+  let handled = "";
+  try {
+    handled = sessionStorage.getItem(RELOADED_KEY) || "";
+  } catch {
+    handled = "";
+  }
+  if (handled === stamp) return;
+  try {
+    sessionStorage.setItem(RELOADED_KEY, stamp);
+  } catch {
+    // Private mode without storage: the in-page transition guard still holds.
+  }
   reloadTimer = window.setTimeout(() => location.reload(), RELOAD_DELAY_MS);
 }
 
@@ -140,7 +165,8 @@ async function pollFallback() {
   // Belt and braces when the Master predates the report: version comparison.
   const master = state.upgrades[MASTER_KEY];
   if (master?.phase === "running" && state.version?.current && state.version.current !== master.from) {
-    setStatus(MASTER_KEY, { phase: "done", message: `已升级到 v${state.version.current}，即将刷新页面` });
-    reloadSoon();
+    const at = Date.now();
+    setStatus(MASTER_KEY, { phase: "done", message: `已升级到 v${state.version.current}，即将刷新页面`, at });
+    reloadSoon(at);
   }
 }
