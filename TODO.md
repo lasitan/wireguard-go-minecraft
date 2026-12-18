@@ -190,11 +190,34 @@
 
 ---
 
-## 待补
+## Nginx 接管已有实例（2026-12-18，v2.21.0）
 
-- 【位置待指定】网络组数据是否要同步到 Master（多端一致），当前仅本地按指纹保存
-- 【位置待指定】第 4、5 项优先级是否需要调整
-- nginx 面板在开发预览（无后端）下 `GetNginx()` 返回空会显示 `Cannot read properties of undefined`，正式环境不受影响
+### ✅ 装了 nginx 的机器也能点安装（原来会被端口占用打死）
+
+- 旧行为：`probeNginx()` 说有 nginx 就跳过安装，然后拿 `/etc/lasitan/nginx` 去启动；系统服务占着 :80 时 `nginx -c` 直接失败，机器上原有站点既没被纳管也没被保住
+- 现在：先 `detectForeignConfig()` 认人（`/etc/nginx`、`/usr/local/nginx/conf`、`/opt/homebrew/etc/nginx` 等），再 `systemctl/service/rc-service/init.d` 依次停服，最后按 pid 文件 SIGTERM 兜底；停不下来就报错，不装成功
+
+### ✅ 原有配置自动同步进纳管列表
+
+- 只收真正加载的文件：`conf.d/*.conf`、`sites-enabled/*`（symlink 解析去重）、`vhosts/*.conf`，外加主配置里内联的 `server{}`（`core.ExtractServerBlocks` 按层级提取，`stream{}` 里的 `server` 不误抓）
+- `sites-available` 不收：那里是没启用的站点，导进来等于替人打开
+- 复制到 `/etc/lasitan/nginx/imported/<序号>-<文件名>.conf`，字节不变，只去掉 `listen` 上的 `default_server`、丢弃发行版欢迎页（`default` + `server_name _`）
+- 主配置多一行 `include /etc/lasitan/nginx/imported/*.conf;`，老站点照常对外服务，只是进程换成纳管实例
+- 每次协调按源文件签名重写一次，源文件删掉则同步清掉；空 `imported` 目录不会让 `nginx -t` 报错
+
+### ✅ 冲突不拖死整张卡片
+
+- 接管文件和纳管站点真冲突（重名 upstream、端口、语法错误）时，`nginx -t` 失败后把 `imported/` 挪成 `imported.off` 再验一次：纳管站点照常生效，状态里给 `importError` + 每个文件的 `rejected`，而不是整卡 nginx 挂掉
+
+### ✅ 停用后端口还给系统 nginx
+
+- `/etc/lasitan/nginx/.adopted` 记住原配置目录；停用/移除时随目录一起改名，并 `systemctl start nginx`（或按原 conf 直接拉起），不会把机器留在「没有任何 web 服务器」的状态
+
+### ✅ 界面
+
+- 安装列表里已纳管的卡片也能再勾（= 重新下发 + 重新同步原有配置），带 `已有` 徽标（`status.foreignFrom`）时说明会接管
+- 卡片配置页在「网站列表」下多一段只读「原有配置」：`server_name`、端口、目标地址、未加载原因
+- 文档：`docs/nginx.md` §5.1 新增接管流程
 
 ---
 
@@ -202,4 +225,5 @@
 
 - 【位置待指定】网络组数据是否要同步到 Master（多端一致），当前仅本地按指纹保存
 - 【位置待指定】第 4、5 项优先级是否需要调整
+- nginx 面板在开发预览（无后端）下 `GetNginx()` 返回空会显示 `Cannot read properties of undefined`，正式环境不受影响
 

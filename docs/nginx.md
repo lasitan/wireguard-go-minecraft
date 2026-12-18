@@ -95,12 +95,27 @@ Agent 侧（`agent/nginx.go` + `agent/acme.go`）：
 
 **失败策略**：nginx 的任何错误只写进 `NginxStatus.error`，**不**让 WireGuard 的 revision 应用失败。坏站点不能把隧道拖下水。
 
-关闭/移除时 Agent 停止我们的实例并把目录改名为 `nginx.disabled`，不会 `rm` 掉现场。
+关闭/移除时 Agent 停止我们的实例、把目录改名为 `nginx.disabled`，不会 `rm` 掉现场；如果这台机器原本自带 nginx，还会把端口交回给系统服务（`systemctl start nginx` 等）。
+
+## 5.1 接管机器上已有的 nginx
+
+「已装过 nginx 的机器也能点安装」——这时不是重装一份，而是**接管**，因为端口和站点都已经有人在用。流程（`agent/nginx_adopt.go`）：
+
+1. **认出它**：`detectForeignConfig()` 在 `/etc/nginx`、`/usr/local/nginx/conf`、`/usr/local/etc/nginx`、`/opt/homebrew/etc/nginx` 等位置找 `nginx.conf`，命中即视为「机器自带」。`/etc/lasitan/nginx` 永远不在候选里，所以不会把自己当外人。
+2. **同步原有配置**：只收 nginx 真正加载的文件——`conf.d/*.conf`、`sites-enabled/*`（symlink 会解析去重）、`vhosts/*.conf`，外加主配置里**内联**的 `server{}` 块（`core.ExtractServerBlocks` 按大括号层级提取，`http{}` 之外的 `stream{}` 里的 `server` 不会被误抓）。`sites-available` 不算：那里面是没启用的站点，导进来等于替人打开。
+3. **原样保留**：复制到 `/etc/lasitan/nginx/imported/<序号>-<文件名>.conf`，字节不变，只做两件事——去掉 `listen` 上的 `default_server`（默认 server 归纳管配置，两份默认会让 `nginx -t` 直接拒绝整棵树），丢掉发行版自带的欢迎页（`default` + `server_name _`）。
+4. **让出端口**：`systemctl stop nginx` → `service nginx stop` → `rc-service nginx stop` → `/etc/init.d/nginx stop`，都不行就按 pid 文件发 SIGTERM。停不下来就报错，而不是假装成功。
+5. **一起加载**：生成的 `nginx.conf` 里多一行 `include /etc/lasitan/nginx/imported/*.conf;`，于是老站点继续对外服务，只是进程换成了纳管实例。
+6. **兜底**：万一接管来的文件和纳管站点真冲突（重名 upstream、语法错误），`nginx -t` 失败后会把 `imported/` 挪成 `imported.off` 再验一次：纳管站点照常生效，状态里写明哪几个文件没加载（`importError` + 每个文件的 `rejected`），不会让整张卡片没有 nginx。
+7. **记住谁被接管**：`/etc/lasitan/nginx/.adopted` 记下原配置目录，停用纳管时用它把系统 nginx 重新拉起来。
+8. **改完源文件再保存一次即可再同步**：`imported` 目录每次协调都会按源文件签名重写，源文件删掉则对应文件也被清掉。
+
+界面上体现为：安装列表里这种卡片带 `已有` 徽标（`status.foreignFrom`），已纳管的卡片也能再勾一次（=重新下发并重新同步）；卡片配置页在「网站列表」下面多一段只读的「原有配置」，列 `server_name`、端口、目标地址。
 
 ## 6. 状态回传
 
-- Agent 在握手后立刻上报一次（`probeNginxStatus()`，含从磁盘扫描到的 ACME 证书），所以没纳管的卡片也能显示「是否已装」，且证书库能自动补齐。
-- 每次 nginx 协调完成后再报一次：`installed / version / running / managed / appliedHash / error / certs[]`。
+- Agent 在握手后立刻上报一次（`probeNginxStatus()`，含从磁盘扫描到的 ACME 证书与已接管文件），所以没纳管的卡片也能显示「是否已装」，且证书库能自动补齐。
+- 每次 nginx 协调完成后再报一次：`installed / version / running / managed / appliedHash / error / certs[] / adoptedFrom / foreignFrom / imported[] / importError`。
 - 通道：`wire.TypeNginxStatus`；Master 在内存里按 nodeID 缓存状态，并把 `certs[]` upsert 进证书库（`source=acme`，按「卡片 + 主域名」去重）。
 
 ## 7. API
@@ -123,5 +138,7 @@ Agent 侧（`agent/nginx.go` + `agent/acme.go`）：
 - 证书库共用一份视图，但每张卡片的私钥只存在该卡上；`master` 收到的是上报副本，仅用于下载。
 - 站点级 `ws/grpc/http` 有默认值，`location` 上可覆盖（API/模型已支持，当前 UI 只暴露站点级）。
 - 端口冲突不做跨站点检查：多站点抢同一端口时 `nginx -t` 会报错，错误会显示在卡片状态里。
+- 接管来的文件是只读的：面板列出 `server_name`、端口、目标地址，但不解析成可编辑的站点模型（手写配置里的 `map`、`if`、`rewrite`、`upstream` 无法无损往返）。要改就改原文件，或删掉原文件后在面板里重建站点。
+- 接管时系统 nginx 服务会被停掉，但**不会被 disable**：重启后它可能又自启并抢端口，所以每次协调都会再确认一次它没在跑。想彻底避免就把该服务 `systemctl disable nginx`。
 - `Merge` 编辑（`PUT /api/mesh`）不会丢 nginx：`PreserveServerFields` 在字段缺失时保留原值。
 - 自动证书要求域名解析到该卡片且 `:80` 可达；通配符域名会被拒绝（HTTP-01 无法校验）。

@@ -24,6 +24,15 @@ type nginxManager struct {
 	mu     sync.Mutex
 	status core.NginxStatus
 	hash   string
+	// Adoption state. adoptedFrom is the distro/hand-written config directory
+	// this card already had; imported lists the vhost files copied out of it and
+	// importSig signatures them, so a change on the machine forces a rewrite even
+	// when Master's hash is unchanged.
+	adoptedFrom      string
+	imported         []core.NginxImportedSite
+	importSig        string
+	appliedImportSig string
+	importError      string
 }
 
 func newNginxManager() *nginxManager {
@@ -35,6 +44,50 @@ func (m *nginxManager) snapshot() core.NginxStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.status
+}
+
+// publish stores st with the adoption fields filled in, so every branch reports
+// them without repeating four lines.
+func (m *nginxManager) publish(st core.NginxStatus) {
+	st.AdoptedFrom = m.adoptedFrom
+	st.Imported = m.imported
+	st.ImportError = m.importError
+	m.status = st
+}
+
+// adoptLocked makes room for our instance on a card that already runs nginx:
+// copy its vhosts, then stop its service so the ports are free. Safe to call on
+// every reconcile — the copy is signature-guarded and a stopped nginx is a no-op.
+func (m *nginxManager) adoptLocked() error {
+	if m.adoptedFrom == "" {
+		if root, ok := detectForeignConfig(); ok {
+			m.adoptedFrom = root
+		} else if root, ok := readAdoptMarker(core.NginxDir); ok {
+			m.adoptedFrom = root
+		}
+	}
+	if m.adoptedFrom == "" {
+		return nil
+	}
+	if !fileExists(nginxAdoptMarker) {
+		_ = os.MkdirAll(core.NginxDir, 0750)
+		_ = os.WriteFile(nginxAdoptMarker, []byte(m.adoptedFrom+"\n"), 0640)
+	}
+	if sites, sig, err := importForeignSites(m.adoptedFrom); err != nil {
+		m.importError = "读取原有配置失败: " + err.Error()
+	} else {
+		if sig != m.importSig {
+			m.importError = ""
+		}
+		m.imported = sites
+		m.importSig = sig
+	}
+	// Our instance owns these ports now; if the distro service is still up (it
+	// autostarts on boot) it would fight for them and our reload would fail.
+	if err := stopForeignNginx(m.adoptedFrom); err != nil && !pidRunning() {
+		return fmt.Errorf("接管原有 nginx 失败: %w", err)
+	}
+	return nil
 }
 
 // reconcile brings the on-disk config in line with the desired spec.
@@ -52,6 +105,12 @@ func (m *nginxManager) reconcile(d *core.DesiredNginx) error {
 		m.status.UpdatedAt = now
 		return err
 	}
+	// Adopt whatever nginx this card already had before touching anything: it
+	// owns the ports we are about to bind and the sites the operator serves.
+	if err := m.adoptLocked(); err != nil {
+		m.publish(core.NginxStatus{Installed: installed, Version: version, Running: pidRunning(), Error: err.Error(), UpdatedAt: now})
+		return err
+	}
 	// Certificates first: auto-TLS sites cannot pass `nginx -t` without them.
 	// This also renews on every sync once a certificate enters its window.
 	var certs []core.NginxCertReport
@@ -61,32 +120,33 @@ func (m *nginxManager) reconcile(d *core.DesiredNginx) error {
 	}
 	if !installed {
 		if err := installNginx(); err != nil {
-			m.status = core.NginxStatus{Installed: false, Error: "install: " + err.Error(), UpdatedAt: now}
+			m.publish(core.NginxStatus{Installed: false, Error: "install: " + err.Error(), UpdatedAt: now})
 			return err
 		}
 		installed, version = probeNginx()
 		if !installed {
 			err := fmt.Errorf("nginx still missing after install")
-			m.status = core.NginxStatus{Error: err.Error(), UpdatedAt: now}
+			m.publish(core.NginxStatus{Error: err.Error(), UpdatedAt: now})
 			return err
 		}
 	}
 	running := pidRunning()
-	if d.Hash != "" && d.Hash == m.hash && running && !certChanged {
-		m.status = core.NginxStatus{Installed: true, Version: version, Running: true, Managed: true, AppliedHash: d.Hash, Certs: certs, UpdatedAt: now}
+	if d.Hash != "" && d.Hash == m.hash && running && !certChanged && m.importSig == m.appliedImportSig {
+		m.publish(core.NginxStatus{Installed: true, Version: version, Running: true, Managed: true, AppliedHash: d.Hash, Certs: certs, UpdatedAt: now})
 		return nil
 	}
 
 	if err := m.writeTree(d); err != nil {
-		m.status = core.NginxStatus{Installed: installed, Version: version, Running: running, Managed: true, AppliedHash: m.hash, Certs: certs, Error: err.Error(), UpdatedAt: now}
+		m.publish(core.NginxStatus{Installed: installed, Version: version, Running: running, Managed: true, AppliedHash: m.hash, Certs: certs, Error: err.Error(), UpdatedAt: now})
 		return err
 	}
 	if err := reloadOrStart(running); err != nil {
-		m.status = core.NginxStatus{Installed: installed, Version: version, Running: pidRunning(), Managed: true, AppliedHash: m.hash, Certs: certs, Error: err.Error(), UpdatedAt: now}
+		m.publish(core.NginxStatus{Installed: installed, Version: version, Running: pidRunning(), Managed: true, AppliedHash: m.hash, Certs: certs, Error: err.Error(), UpdatedAt: now})
 		return err
 	}
 	m.hash = d.Hash
-	m.status = core.NginxStatus{Installed: true, Version: version, Running: true, Managed: true, AppliedHash: d.Hash, Certs: certs, UpdatedAt: now}
+	m.appliedImportSig = m.importSig
+	m.publish(core.NginxStatus{Installed: true, Version: version, Running: true, Managed: true, AppliedHash: d.Hash, Certs: certs, UpdatedAt: now})
 	fmt.Fprintf(os.Stderr, "lasitan-cluster: nginx reconciled (%d files, hash %s)\n", len(d.Files), d.Hash)
 	return nil
 }
@@ -101,16 +161,26 @@ func (m *nginxManager) teardownLocked(installed bool, version string) error {
 	if ours {
 		_ = runNginx("-s", "stop")
 	}
+	adopted, hadAdopted := readAdoptMarker(core.NginxDir)
 	if _, err := os.Stat(core.NginxDir); err == nil {
 		bak := core.NginxDir + ".disabled"
 		_ = os.RemoveAll(bak)
 		if err := os.Rename(core.NginxDir, bak); err != nil {
-			m.status = core.NginxStatus{Installed: installed, Version: version, Running: pidRunning(), Managed: false, Error: err.Error()}
+			m.publish(core.NginxStatus{Installed: installed, Version: version, Running: pidRunning(), Managed: false, Error: err.Error()})
 			return err
 		}
 	}
 	m.hash = ""
-	m.status = core.NginxStatus{Installed: installed, Version: version, Running: false, Managed: false}
+	m.imported = nil
+	m.importSig = ""
+	m.appliedImportSig = ""
+	m.importError = ""
+	// The card had its own nginx before us: give the ports back, otherwise
+	// turning management off silently leaves the machine with no web server.
+	if hadAdopted && adopted != "" {
+		go startForeignNginx(adopted)
+	}
+	m.publish(core.NginxStatus{Installed: installed, Version: version, Running: false, Managed: false})
 	return nil
 }
 
@@ -160,6 +230,11 @@ func (m *nginxManager) writeTree(d *core.DesiredNginx) error {
 	if err := copyAcmeCerts(tmp); err != nil {
 		return err
 	}
+	// Adopted vhost files are written on this card too, so they are copied into
+	// the new tree instead of being regenerated from Master's spec.
+	if err := copyImportedSites(tmp); err != nil {
+		return err
+	}
 	_ = os.RemoveAll(bak)
 	if fileExists(core.NginxDir) {
 		if err := os.Rename(core.NginxDir, bak); err != nil {
@@ -173,6 +248,19 @@ func (m *nginxManager) writeTree(d *core.DesiredNginx) error {
 	}
 	// Validate here; on failure restore the backup tree.
 	if err := testConfig(); err != nil {
+		// Adopted files can clash with the managed tree (a duplicate upstream
+		// name, a port we just took, a syntax error in an old include). Serve the
+		// managed sites alone rather than leaving the card without nginx, and
+		// report which files were left out.
+		if moved, qerr := quarantineImported(); qerr == nil && moved > 0 {
+			if retry := testConfig(); retry == nil {
+				m.importError = fmt.Sprintf("原有配置有 %d 个文件与纳管配置冲突，暂未加载: %v", moved, err)
+				for i := range m.imported {
+					m.imported[i].Rejected = lastLine(err.Error())
+				}
+				return nil
+			}
+		}
 		_ = os.RemoveAll(core.NginxDir)
 		if fileExists(bak) {
 			_ = os.Rename(bak, core.NginxDir)
@@ -306,13 +394,24 @@ func runNginx(args ...string) error {
 // the config. Sent on connect so Master can show which mothers already have it.
 func probeNginxStatus() core.NginxStatus {
 	installed, version := probeNginx()
+	adopted, _ := readAdoptMarker(core.NginxDir)
+	managed := fileExists(core.NginxConf)
+	foreign := ""
+	if !managed {
+		if root, ok := detectForeignConfig(); ok {
+			foreign = root
+		}
+	}
 	return core.NginxStatus{
-		Installed: installed,
-		Version:   version,
-		Running:   pidRunning(),
-		Managed:   fileExists(core.NginxConf),
-		Certs:     diskAcmeCerts(),
-		UpdatedAt: time.Now().UTC(),
+		Installed:   installed,
+		Version:     version,
+		Running:     pidRunning(),
+		Managed:     managed,
+		Certs:       diskAcmeCerts(),
+		Imported:    diskImportedSites(),
+		AdoptedFrom: adopted,
+		ForeignFrom: foreign,
+		UpdatedAt:   time.Now().UTC(),
 	}
 }
 

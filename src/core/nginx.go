@@ -25,8 +25,12 @@ const (
 	NginxConf     = NginxDir + "/nginx.conf"
 	NginxSitesDir = NginxDir + "/sites"
 	NginxCertsDir = NginxDir + "/certs"
-	NginxLogDir   = "/var/log/lasitan-nginx"
-	NginxPID      = "/run/lasitan-nginx.pid"
+	// NginxImportedDir holds vhost files adopted from the machine's own nginx.
+	// The agent writes them, Master never renders them: they are served as-is so
+	// an existing deployment keeps working when Lasitan takes the box over.
+	NginxImportedDir = NginxDir + "/imported"
+	NginxLogDir      = "/var/log/lasitan-nginx"
+	NginxPID         = "/run/lasitan-nginx.pid"
 	// NginxAcmeWebroot holds the HTTP-01 challenge files the ACME client writes
 	// and the managed nginx serves under /.well-known/acme-challenge/.
 	NginxAcmeWebroot = NginxDir + "/acme"
@@ -584,6 +588,8 @@ http {
     access_log ` + NginxLogDir + `/access.log;
 
     include ` + NginxSitesDir + `/*.conf;
+    # vhosts adopted from this machine's own nginx; served unchanged
+    include ` + NginxImportedDir + `/*.conf;
 }
 `)
 	if acme {

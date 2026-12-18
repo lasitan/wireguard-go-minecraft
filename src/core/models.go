@@ -203,6 +203,18 @@ type NginxStatus struct {
 	UpdatedAt   time.Time `json:"updatedAt"`
 	// Certs carries the PEM pairs the agent holds for auto-managed (ACME) sites.
 	Certs []NginxCertReport `json:"certs,omitempty"`
+	// AdoptedFrom is the config directory of the nginx this card already had
+	// before Lasitan took over ("" when there was none).
+	AdoptedFrom string `json:"adoptedFrom,omitempty"`
+	// ForeignFrom is the config directory of an nginx on this card that Lasitan
+	// has not taken over yet: the machine already runs one, and installing here
+	// adopts it instead of fighting it for the ports.
+	ForeignFrom string `json:"foreignFrom,omitempty"`
+	// Imported lists the vhost files adopted from that nginx, served as-is.
+	Imported []NginxImportedSite `json:"imported,omitempty"`
+	// ImportError explains why adopted files are not live (clash with managed
+	// sites, syntax error). Imported rows keep Rejected set in that case.
+	ImportError string `json:"importError,omitempty"`
 }
 
 // NginxCertReport is one certificate the agent holds on disk for an

@@ -16,6 +16,7 @@ import type {
   NginxHTTP,
   NginxNode,
   NginxSite,
+  NginxStatus,
   NginxView,
   NginxWS,
 } from "../../core/models";
@@ -299,7 +300,7 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
             acme={acme}
             picked={picked}
             onToggle={togglePick}
-            onPickAll={() => setPicked(new Set(mothers.filter((m) => !isManaged(m)).map((m) => m.id)))}
+            onPickAll={() => setPicked(new Set(mothers.map((m) => m.id)))}
             onPickNone={() => setPicked(new Set())}
             onCertChanged={() => void load()}
             onRefresh={() => void load()}
@@ -397,12 +398,12 @@ function InstallView({
           卡片
           <Hint
             label="安装说明"
-            text="勾选后由该卡片自行安装 Nginx 并纳入纳管；未勾选或已安装的卡片保持原样，不会安装任何东西。"
+            text="勾选后由该卡片安装 Nginx 并纳入纳管；机器上原有的 Nginx 会被接管——它的站点配置原样保留、继续对外服务，只是进程改由本面板启动。已纳管的卡片再勾选一次等于重新下发并重新同步原有配置。"
           />
         </span>
         <span className="nginx-section-actions">
           <button type="button" onClick={onPickAll}>
-            全选未装
+            全选
           </button>
           <button type="button" onClick={onPickNone}>
             清空
@@ -413,15 +414,22 @@ function InstallView({
         {mothers.map((m) => (
           <li key={m.id}>
             <label className="nginx-pick">
-              <input
-                type="checkbox"
-                checked={picked.has(m.id)}
-                onChange={() => onToggle(m.id)}
-                disabled={isManaged(m)}
-              />
+              <input type="checkbox" checked={picked.has(m.id)} onChange={() => onToggle(m.id)} />
               <span className="nginx-pick-name">{m.name || m.id.slice(0, 8)}</span>
               <span className="nginx-pick-addr">{m.address}</span>
               {m.mother ? <span className="nginx-badge">母卡</span> : null}
+              {m.status?.foreignFrom ? (
+                <span className="nginx-badge-with-hint">
+                  <span className="nginx-badge is-idle">已有</span>
+                  <Hint label="已有 Nginx" text={`这台机器已自带 Nginx（${m.status.foreignFrom}）。勾选安装会接管它：站点配置全部保留，系统服务停止后由本面板启动。`} />
+                </span>
+              ) : null}
+              {m.status?.imported?.length ? (
+                <span className="nginx-badge-with-hint">
+                  <span className="nginx-badge">原有 {m.status.imported.length}</span>
+                  <Hint label="原有配置" text="这些站点配置文件取自机器原来的 Nginx，原样加载；改动请直接改服务器上的原文件，保存时会重新同步。" />
+                </span>
+              ) : null}
               <StatusBadge mother={m} />
             </label>
           </li>
@@ -496,6 +504,7 @@ function TreeView({
                   {m.name || m.id.slice(0, 8)}
                   <em className="nginx-row-meta">
                     {m.address} · {m.nginx?.sites?.length ?? 0} 站点
+                    {m.status?.imported?.length ? ` · ${m.status.imported.length} 原有` : ""}
                   </em>
                 </span>
                 <StatusBadge mother={m} />
@@ -618,7 +627,54 @@ function ConfigView({
         })}
       </ul>
 
+      <ImportedSites status={mother.status} />
+
       <CertLibrary certs={certs} acme={acme} reports={reports} onChanged={onCertChanged} onRefresh={onCertChanged} />
+    </>
+  );
+}
+
+/**
+ * Sites inherited from the machine's own nginx. They are listed next to the
+ * managed ones because that is what the card actually serves, but they stay
+ * read-only: the file on the server is the source of truth, and this panel only
+ * mirrors it.
+ */
+function ImportedSites({ status }: { status?: NginxStatus }) {
+  const list = status?.imported ?? [];
+  if (list.length === 0 && !status?.importError) return null;
+  return (
+    <>
+      <div className="nginx-section-head">
+        <span className="nginx-section-title">
+          原有配置
+          <Hint
+            label="原有配置"
+            text="这台机器上手写的 Nginx 站点被原样接管：文件不改、由纳管实例一起加载。改内容请改服务器上的原文件，下次保存会重新同步；停用纳管时端口会还给系统 Nginx。"
+          />
+        </span>
+      </div>
+      {status?.importError ? <p className="nginx-error">{status.importError}</p> : null}
+      <ul className="nginx-imported">
+        {list.map((f) => (
+          <li key={f.name} className={`nginx-imported-row${f.rejected ? " is-rejected" : ""}`}>
+            <span className="nginx-imported-name">{f.servers?.join(" ") || f.name}</span>
+            <span className="nginx-imported-meta">
+              {(f.ports ?? []).map((p) => `${p}${f.tls ? "s" : ""}`).join(" · ") || "无端口"}
+              {f.targets?.length ? ` → ${f.targets.join(" · ")}` : ""}
+            </span>
+            {f.rejected ? (
+              <span className="nginx-badge-with-hint">
+                <span className="nginx-badge is-error">未加载</span>
+                <Hint label="未加载原因" text={f.rejected} />
+              </span>
+            ) : (
+              <span className="nginx-badge">原有</span>
+            )}
+          </li>
+        ))}
+        {list.length === 0 ? <li className="nginx-hint">没有配置</li> : null}
+      </ul>
     </>
   );
 }

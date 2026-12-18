@@ -365,6 +365,28 @@ export type NginxStatus = {
   updatedAt?: string;
   /** Certificates this card holds for its auto-TLS sites. */
   certs?: NginxCertReport[];
+  /** Config directory of the nginx this card already had and we took over. */
+  adoptedFrom?: string;
+  /** Config directory of an nginx this card runs that we have not adopted yet:
+   * installing here adopts it (sites kept, service stopped) instead of failing
+   * on a busy port. */
+  foreignFrom?: string;
+  /** Vhost files adopted from that nginx, served as-is. */
+  imported?: NginxImportedSite[];
+  /** Why adopted files are not live (clash with managed sites, bad syntax). */
+  importError?: string;
+};
+
+/** One config file inherited from the machine's own nginx. Read-only: editing
+ * happens in the original file, which stays the source of truth. */
+export type NginxImportedSite = {
+  name: string;
+  source?: string;
+  servers?: string[];
+  ports?: number[];
+  tls?: boolean;
+  targets?: string[];
+  rejected?: string;
 };
 
 export type NginxCertReport = {

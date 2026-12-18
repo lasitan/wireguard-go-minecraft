@@ -419,6 +419,47 @@
   border-top: 1px solid rgba(226, 232, 240, 0.7);
 }
 
+/* —— 原有配置（接管自机器自带 nginx，只读） —— */
+.nginx-imported {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.nginx-imported-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px dashed rgba(180, 188, 200, 0.9);
+  border-radius: 8px;
+  background: rgba(248, 250, 252, 0.72);
+}
+.nginx-imported-row.is-rejected {
+  border-color: rgba(217, 72, 95, 0.45);
+  background: rgba(255, 241, 243, 0.7);
+}
+.nginx-imported-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.nginx-imported-meta {
+  flex-shrink: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 /* —— 表单 —— */
 .nginx-subhead {
   display: flex;
