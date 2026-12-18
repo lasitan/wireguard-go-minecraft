@@ -49,6 +49,14 @@
   font-weight: 590;
   letter-spacing: -0.01em;
 }
+.nginx-head-title {
+  min-width: 0;
+}
+.nginx-head-title h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .nginx-head-actions {
   display: flex;
   gap: 4px;
@@ -97,6 +105,8 @@
   overflow: auto;
   padding: 10px 12px 14px;
   overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
 }
 .nginx-panel-foot {
   display: flex;
@@ -153,6 +163,12 @@
 .nginx-section-actions {
   display: flex;
   gap: 10px;
+}
+.nginx-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
 }
 .nginx-section-actions button {
   border: 0;
@@ -333,6 +349,18 @@
   font-size: 13px;
   font-weight: 590;
 }
+.nginx-mother-flags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.nginx-badge-with-hint {
+  display: inline-flex;
+  align-items: center;
+}
 
 /* —— 网站（主岔） —— */
 .nginx-sites {
@@ -419,14 +447,11 @@
   grid-column: 1 / -1;
 }
 .nginx-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   font-size: 11px;
   color: var(--muted);
-}
-.nginx-field-hint {
-  font-size: 10.5px;
-  line-height: 1.35;
-  color: var(--muted);
-  opacity: 0.85;
 }
 .nginx-input {
   width: 100%;
@@ -548,7 +573,8 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   padding: 4px 2px;
   border: 0;
   background: transparent;
@@ -557,6 +583,11 @@
   font-size: 11.5px;
   font-weight: 590;
   cursor: pointer;
+}
+.nginx-certs-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 .nginx-certs-toggle span:first-child {
   flex: 1;
@@ -627,4 +658,91 @@
 .nginx-danger:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+/* —— 触屏：命中区、字号、滚动 ———————————————————————
+ * 指针精度不足时按 macOS 的 44pt 触摸目标放宽，桌面端保持原尺寸。
+ */
+@media (pointer: coarse) {
+  .nginx-panel {
+    width: min(520px, calc(100vw - 16px));
+    bottom: 76px;
+    max-height: min(720px, calc(100vh - 96px));
+  }
+  .nginx-panel-head {
+    padding: 12px 12px 10px;
+  }
+  .nginx-head-actions .icon-btn {
+    width: 40px;
+    height: 40px;
+  }
+  .nginx-crumbs button {
+    min-height: 36px;
+    padding: 4px 10px;
+  }
+  .nginx-pick {
+    padding: 10px 8px;
+  }
+  .nginx-pick input[type="checkbox"] {
+    width: 20px;
+    height: 20px;
+  }
+  .nginx-section-actions button {
+    min-height: 36px;
+    padding: 4px 8px;
+  }
+  .nginx-row {
+    padding: 10px 8px;
+  }
+  .nginx-site-main {
+    padding: 9px 4px;
+  }
+  .nginx-site-row {
+    padding: 6px 6px;
+  }
+  .nginx-certs-toggle {
+    min-height: 40px;
+  }
+  .nginx-linkbtn {
+    padding: 8px 10px;
+  }
+  /* 20px 的 ✕ 在手指上太小，视觉仍是一枚小叉 */
+  .nginx-icon-danger {
+    width: 32px;
+    height: 32px;
+    line-height: 32px;
+    font-size: 13px;
+    border-radius: 8px;
+  }
+  .nginx-input {
+    /* iOS 聚焦时小于 16px 会自动放大整页 */
+    font-size: 16px;
+    min-height: 38px;
+    padding: 6px 8px;
+  }
+  .nginx-input.is-port {
+    width: 76px;
+  }
+  .nginx-input.is-path,
+  .nginx-input.is-kind {
+    width: 96px;
+  }
+  .nginx-check {
+    padding: 6px 0;
+  }
+  .nginx-check input[type="checkbox"],
+  .nginx-switch input[type="checkbox"] {
+    width: 20px;
+    height: 20px;
+  }
+  .nginx-switch {
+    padding: 4px;
+    margin-right: -4px;
+  }
+  .nginx-apply,
+  .nginx-reload,
+  .nginx-danger {
+    min-height: 44px;
+    font-size: 13px;
+  }
 }

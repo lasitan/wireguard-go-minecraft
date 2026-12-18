@@ -132,13 +132,6 @@
 
 ---
 
-## 待补
-
-- 【位置待指定】网络组数据是否要同步到 Master（多端一致），当前仅本地按指纹保存
-- 【位置待指定】第 4、5 项优先级是否需要调整
-
----
-
 ## 自升级链路（2026-12-18，v2.20.0）
 
 ### ✅ Web 内点更新能真正无缝升级
@@ -167,6 +160,41 @@
 
 - `packageRelay` 智能判断：目标 ≥ 2 台，或任一目标地理在 CN（大概率访问不了 GitHub）→ 母卡代下；单机非 CN → 卡片直接走 GitHub，不占用母卡带宽
 - 一个请求只发一张票据，所有目标共用；`Ensure()` 的 single-flight 保证并发请求只触发一次外网下载（有测试用源站命中计数验证）
+
+---
+
+## UI 文案 / 触屏 / 边流动（2026-12-18，v2.20.1）
+
+### ✅ nginx 纳管页面只留名称，解释改成提示符号
+
+- 面板标题随层级变：`Nginx` + `安装` / `集群` / 卡片名称；配置页标题就是卡片名，正文只留 `地址 · 端口 · 母卡/子卡` 与状态徽标
+- 删除的解释句：安装页的「勾选后…」、配置页的「已安装但未运行」、「仅 80 端口时不配置证书」、自动证书说明、证书库说明、全部字段 hint 文字
+- 新组件 `ui/Hint.tsx`：15px `?` 徽标，悬停展开、**点按固定**、键盘聚焦展开，Esc / 点外面 / 滚动自动收起；气泡用 portal + `position: fixed`，不会被 `overflow: auto` 的面板裁掉
+- 只剩数据与状态直接显示：`离线`、`未运行`、`证书 2027-01-01 到期`、接口报错
+- 规则写进 `docs/ui-design.md` §9 与 `.cursor/rules/ui-design.mdc` 第 11 条
+
+### ✅ 所有 UI 操作支持触屏
+
+- 新增 `styles/touch.css`：`touch-action: manipulation`（去掉双击缩放与 300ms 延迟）、`-webkit-tap-highlight-color: transparent`、`@media (hover: none)` 下让 `.edit-hint` 默认可见
+- 命中区：`pointer: coarse` 下 `.icon-btn` 40×40、nginx 面板 ✕ 20→32、底栏按钮 44、复选框 20、输入框 16px（挡 iOS 聚焦放大）
+- 网络组窗口：标题栏 28px 视觉 + 48px 透明拖动带（`.subnet-zone-bar-hit`，仅粗指针可交互），缩放把手 8/14 → 22/30；抽屉缩放边 8→18、角 14→26
+- 触屏没有双击：标题栏**长按 450ms** 改名（`LONG_PRESS_MS`），鼠标双击照旧
+- `pointercancel` / 窗口失焦 / 切标签页 / 右键菜单会清理拖拽态（新 `app/MotionWatchdog.ts`），避免手势被打断后 UI 卡在拖拽中
+
+### ✅ 修复线段不再动态滚动
+
+- 根因一：绿色边的流动动画整块包在 `@media (prefers-reduced-motion: no-preference)` 里，`reduce` 下还被 `animation: none !important` 打死 —— 系统关掉「动画效果」或开了「减弱动态效果」时，线段就永远静止
+- 根因二：动画受 `.stage.is-moving` 的 `animation-play-state: paused` 管；该 class 来自 `draggingId / draggingZone / isTweening()`，任何一次丢失的 pointerup（手指滑出窗口、系统手势打断、切标签页）都会让它常驻，流动与 PCB 路由一起僵死
+- 现在：流动动画移出媒体查询，`reduce` 下只把时长翻倍；`MotionWatchdog` 在 pointerup/cancel/blur/visibilitychange/contextmenu 后清理残留拖拽态；`isTweening()` 会丢弃超过 2×DURATION 的孤儿补间
+- 实测（无头 Edge + CDP）：`animationName=edge-flow-solid`、`playState=running`、`stroke-dashoffset` 0.7s 内 24.06→15.95；模拟 `prefers-reduced-motion: reduce` 后仍为 running，时长 5.6s
+
+---
+
+## 待补
+
+- 【位置待指定】网络组数据是否要同步到 Master（多端一致），当前仅本地按指纹保存
+- 【位置待指定】第 4、5 项优先级是否需要调整
+- nginx 面板在开发预览（无后端）下 `GetNginx()` 返回空会显示 `Cannot read properties of undefined`，正式环境不受影响
 
 ---
 

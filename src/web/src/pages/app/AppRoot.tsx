@@ -3,6 +3,7 @@ import { TOKEN_KEY } from "../../core/constants";
 import { demoMesh, demoMeta } from "../../core/demoData";
 import { state, subscribe } from "../../core/state";
 import { refresh, startPoll } from "../../app/Session";
+import { installMotionWatchdog } from "../../app/MotionWatchdog";
 import { hydrateNodePositions } from "../../topology/NodePositionStore";
 import { ToastHost } from "../../ui/ToastHost";
 import { showToast } from "../../ui/toastStore";
@@ -12,6 +13,8 @@ import { TopologyPage } from "../topology/TopologyPage";
 export function AppRoot() {
   const [, bump] = useReducer((n: number) => n + 1, 0);
   useEffect(() => subscribe(bump), []);
+  // A pointer that ends off-window must never leave the stage "moving".
+  useEffect(() => installMotionWatchdog(), []);
 
   useEffect(() => {
     if (state.demo) {

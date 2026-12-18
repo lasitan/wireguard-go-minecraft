@@ -1,0 +1,85 @@
+/*
+ * Hint badge — the only place explanatory copy is allowed to live.
+ * 15px circle at 11px desktop text, 4pt grid, one accent, honeycomb simple.
+ */
+.hint {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin-left: 4px;
+}
+.hint-dot {
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid rgba(107, 122, 144, 0.45);
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--muted);
+  font: 590 9px/1 "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  cursor: default;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.hint-dot:hover,
+.hint-dot[aria-expanded="true"] {
+  background: rgba(243, 128, 32, 0.14);
+  border-color: rgba(243, 128, 32, 0.55);
+  color: var(--accent-deep);
+}
+.hint-dot:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(243, 128, 32, 0.35);
+}
+
+.hint-bubble {
+  position: fixed;
+  z-index: 60;
+  width: 236px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(27, 36, 48, 0.94);
+  color: #fff;
+  font: 400 11.5px/1.45 "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  letter-spacing: 0;
+  text-align: left;
+  white-space: normal;
+  box-shadow: 0 8px 22px rgba(27, 36, 48, 0.26);
+  pointer-events: none;
+  animation: hint-in 120ms ease-out;
+}
+.hint-bubble.is-above {
+  transform: translateY(-100%);
+}
+@keyframes hint-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Fingers need a real target: grow the mark, keep the visual size. */
+@media (pointer: coarse) {
+  .hint {
+    padding: 8px;
+    margin: -8px -8px -8px -2px;
+  }
+  .hint-dot {
+    width: 19px;
+    height: 19px;
+    font-size: 10.5px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hint-bubble {
+    animation: none;
+  }
+}

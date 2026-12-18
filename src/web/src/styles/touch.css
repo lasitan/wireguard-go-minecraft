@@ -1,0 +1,109 @@
+/*
+ * Touch baseline.
+ *
+ * Every action in this UI must be reachable with a finger: 44pt hit areas on
+ * coarse pointers, no hover-only affordance, no 300ms tap delay, panels that
+ * scroll natively with rubber-band contained inside the panel.
+ *
+ * The desktop look does not change — only the invisible hit boxes and the
+ * places that previously hid something behind `:hover`.
+ *
+ * Rules are anchored with `:root` so they outrank a component stylesheet that
+ * happens to load after this file (equal specificity otherwise, and CSS module
+ * order is not something this file can rely on).
+ */
+
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+button,
+[role="button"],
+a,
+summary,
+label,
+input,
+select,
+textarea {
+  /* Double-tap zoom and the 300ms click delay are exactly what makes a
+     control feel broken on touch. */
+  touch-action: manipulation;
+}
+
+/* Fingers never hover: reveal what a mouse would have revealed. */
+@media (hover: none) {
+  :root .edit-hint {
+    opacity: 0.72;
+    transform: none;
+  }
+}
+
+/* iOS zooms the whole page when a focused field renders below 16px. */
+@media (pointer: coarse) {
+  :root input,
+  :root select,
+  :root textarea {
+    font-size: 16px;
+  }
+  :root .icon-btn {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    font-size: 1.05rem;
+  }
+  /* 8px resize borders are invisible to a finger: widen the grabbable band. */
+  :root .drawer-resize-w {
+    left: -8px;
+    width: 18px;
+  }
+  :root .drawer-resize-s {
+    bottom: -8px;
+    height: 18px;
+  }
+  :root .drawer-resize-sw {
+    left: -8px;
+    bottom: -8px;
+    width: 26px;
+    height: 26px;
+  }
+  :root .drawer-body {
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    overscroll-behavior: contain;
+  }
+  :root .panel-tab,
+  :root .segmented button,
+  :root .setting-btn,
+  :root .setting-ghost,
+  :root .cmd-tabs button,
+  :root .cmd-copy,
+  :root .th-sort {
+    min-height: 40px;
+  }
+  /* 40×22 switch keeps its look, gains a 44pt tall hit band. */
+  :root .toggle::after {
+    content: "";
+    position: absolute;
+    inset: -11px -4px;
+    border-radius: 999px;
+  }
+  :root .rule-del {
+    width: 32px;
+    height: 32px;
+  }
+  :root .update-pill,
+  :root .edge-legend-toggle {
+    min-height: 40px;
+  }
+  /* A hover lift would stick to the icon after a tap. */
+  :root .bottom-dock-item:hover {
+    transform: none;
+  }
+  :root .bottom-dock-item:active {
+    transform: translateY(-2px) scale(1.02);
+  }
+}

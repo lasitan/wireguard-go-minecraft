@@ -19,6 +19,7 @@ import type {
   NginxView,
   NginxWS,
 } from "../../core/models";
+import { Hint } from "../../ui/Hint";
 import "./nginxTreePanel.css";
 
 /**
@@ -28,6 +29,10 @@ import "./nginxTreePanel.css";
  * least one card is managed, the tree of managed cards is what you land on,
  * and a single card opens the config editor (sites are the main branch).
  * Any card can host nginx now; "mother" is only a topology label.
+ *
+ * Copy rule: the surface only prints functional names and real values. Every
+ * "how this behaves" sentence lives in a <Hint> badge, which opens on hover,
+ * tap and keyboard focus.
  */
 
 type Mode = "install" | "tree" | "config";
@@ -146,6 +151,12 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
   const managed = useMemo(() => mothers.filter(isManaged), [mothers]);
   const active = useMemo(() => mothers.find((m) => m.id === activeId), [mothers, activeId]);
 
+  // Window title carries the entity name: a mode noun for lists, the card's
+  // own name once you are inside one.
+  const kicker = mode === "config" ? "Nginx · 配置" : "Nginx";
+  const title =
+    mode === "install" ? "安装" : mode === "tree" ? "集群" : active?.name || active?.id.slice(0, 8) || "配置";
+
   function openMother(id: string) {
     const m = mothers.find((x) => x.id === id);
     if (!m) return;
@@ -168,7 +179,7 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
         const next = await PutNginxNode(m.id, cfg);
         setView(next);
       }
-      setNote("已下发，卡片安装完成后会在这里显示版本");
+      setNote("已下发");
       setMode("tree");
       const first = targets[0].id;
       setActiveId(first);
@@ -201,7 +212,7 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
     try {
       const next = await PutNginxNode(active.id, { ...draft, enabled: false });
       setView(next);
-      setNote("已停用：卡片会停止 Nginx 并移走生成的配置");
+      setNote("已停用");
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -237,12 +248,12 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
   return (
     <aside className="nginx-panel" aria-label="Nginx">
       <div className="nginx-panel-head">
-        <div>
-          <div className="nginx-panel-kicker">反向代理 · 卡片</div>
-          <h2>Nginx</h2>
+        <div className="nginx-head-title">
+          <div className="nginx-panel-kicker">{kicker}</div>
+          <h2 title={title}>{title}</h2>
         </div>
         <div className="nginx-head-actions">
-          <button type="button" className="icon-btn" title="刷新" onClick={() => void load()}>
+          <button type="button" className="icon-btn" aria-label="刷新" onClick={() => void load()}>
             ⟳
           </button>
           <button type="button" className="icon-btn" aria-label="关闭" onClick={onClose}>
@@ -342,9 +353,13 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
             <button type="button" className="nginx-reload" disabled={busy} onClick={() => void stopManaged()}>
               停用
             </button>
-            <button type="button" className="nginx-danger" disabled={busy} title="清空站点并停用" onClick={() => void forget()}>
+            <button type="button" className="nginx-danger" disabled={busy} aria-label="移除纳管" onClick={() => void forget()}>
               移除
             </button>
+            <Hint
+              label="停用与移除的区别"
+              text="停用：保留配置，只让卡片停止 Nginx 并移走生成的配置。移除：清空站点、停止纳管。"
+            />
           </>
         ) : null}
       </div>
@@ -378,7 +393,13 @@ function InstallView({
   return (
     <>
       <div className="nginx-section-head">
-        <span>卡片</span>
+        <span className="nginx-section-title">
+          卡片
+          <Hint
+            label="安装说明"
+            text="勾选后由该卡片自行安装 Nginx 并纳入纳管；未勾选或已安装的卡片保持原样，不会安装任何东西。"
+          />
+        </span>
         <span className="nginx-section-actions">
           <button type="button" onClick={onPickAll}>
             全选未装
@@ -388,9 +409,6 @@ function InstallView({
           </button>
         </span>
       </div>
-      <p className="nginx-hint">
-        勾选后由该卡片自行安装 Nginx 并纳入纳管；未勾选的卡片保持原样，不会安装任何东西。
-      </p>
       <ul className="nginx-picklist">
         {mothers.map((m) => (
           <li key={m.id}>
@@ -408,7 +426,7 @@ function InstallView({
             </label>
           </li>
         ))}
-        {mothers.length === 0 ? <li className="nginx-hint">还没有卡片。</li> : null}
+        {mothers.length === 0 ? <li className="nginx-hint">没有卡片</li> : null}
       </ul>
       <CertLibrary certs={certs} acme={acme} onChanged={onCertChanged} onRefresh={onRefresh} />
     </>
@@ -440,7 +458,7 @@ function TreeView({
   if (mothers.length === 0) {
     return (
       <div className="nginx-empty">
-        <p className="nginx-hint">还没有卡片安装 Nginx。</p>
+        <p className="nginx-hint">没有纳管的卡片</p>
         <button type="button" className="nginx-reload" onClick={onInstall}>
           去安装
         </button>
@@ -533,16 +551,27 @@ function ConfigView({
             {mother.address} · 端口 {mother.listenPort} · {mother.mother ? "母卡" : "子卡"}
           </span>
         </div>
-        <StatusBadge mother={mother} />
+        <span className="nginx-mother-flags">
+          <StatusBadge mother={mother} />
+          {!mother.online ? <span className="nginx-badge is-idle">离线</span> : null}
+          {mother.status && !mother.status.running && !mother.status.error ? (
+            <Hint label="未运行" text="卡片已安装 Nginx，但当前没有运行；保存配置后会尝试启动。" />
+          ) : null}
+          {!mother.online ? (
+            <Hint label="离线" text="卡片离线，保存后会排队等它上线再应用。" />
+          ) : null}
+        </span>
       </div>
       {mother.status?.error ? <p className="nginx-error">{mother.status.error}</p> : null}
-      {mother.status && !mother.status.running && !mother.status.error ? (
-        <p className="nginx-hint">卡片已安装 Nginx，但当前没有运行（保存配置后会尝试启动）。</p>
-      ) : null}
-      {!mother.online ? <p className="nginx-hint">卡片离线，保存后会排队等它上线再应用。</p> : null}
 
       <div className="nginx-section-head">
-        <span>网站列表</span>
+        <span className="nginx-section-title">
+          网站列表
+          <Hint
+            label="网站列表"
+            text="一个网站对应一个 nginx server 块：站点名称即 server_name，端口、证书、WS、gRPC、HTTP 与路由都挂在它下面。保存时整体下发到该卡片。"
+          />
+        </span>
         <span className="nginx-section-actions">
           <button type="button" onClick={addSite}>
             ＋ 网站
@@ -550,7 +579,7 @@ function ConfigView({
         </span>
       </div>
 
-      {sites.length === 0 ? <p className="nginx-hint">还没有网站，先添加一个 server。</p> : null}
+      {sites.length === 0 ? <p className="nginx-hint">没有网站</p> : null}
 
       <ul className="nginx-sites">
         {sites.map((s) => {
@@ -565,7 +594,7 @@ function ConfigView({
                   <span className="nginx-site-name">{s.name || "（未命名）"}</span>
                   <span className="nginx-site-ports">{siteSummary(s)}</span>
                 </button>
-                <label className="nginx-switch" title="启用该网站">
+                <label className="nginx-switch" aria-label="启用该网站">
                   <input
                     type="checkbox"
                     checked={s.enabled}
@@ -575,7 +604,7 @@ function ConfigView({
                 <button
                   type="button"
                   className="nginx-icon-danger"
-                  title="删除网站"
+                  aria-label="删除网站"
                   onClick={() => onChange({ ...draft, sites: sites.filter((x) => x.id !== s.id) })}
                 >
                   ✕
@@ -630,7 +659,7 @@ function SiteEditor({
         />
       </Field>
 
-      <SubHead>监听端口</SubHead>
+      <SubHead hint="监听端口；TLS 端口才需要证书，HTTP/2 需要先勾 TLS。">监听端口</SubHead>
       <div className="nginx-listen-list">
         {site.listens.map((l, i) => (
           <div className="nginx-listen" key={i}>
@@ -680,7 +709,7 @@ function SiteEditor({
             <button
               type="button"
               className="nginx-icon-danger"
-              title="删除端口"
+              aria-label="删除端口"
               onClick={() =>
                 patch((s) => {
                   const listens = s.listens.filter((_, j) => j !== i);
@@ -705,25 +734,22 @@ function SiteEditor({
         </button>
       </div>
 
-      <SubHead>证书</SubHead>
+      <SubHead hint="只有勾了 TLS 的端口才需要证书；仅 80 端口时这里不出现证书配置。证书全部来自证书库（只读镜像）。">
+        证书
+      </SubHead>
       {tlsOn ? (
         <>
           <Field
             label="自动申请并续期"
             hint={
               acme.enabled
-                ? `内置 ACME（HTTP-01）：卡片自己申请证书，${acme.renewBeforeDays || 30} 天前自动续期`
+                ? `内置 ACME（HTTP-01）：${primary || "server_name"} 由所在卡片自行申请并保存证书，到期前 ${acme.renewBeforeDays || 30} 天自动续期，证书库只做镜像。需域名已解析到该卡且 80 端口可达。`
                 : "Master 未启用 ACME，自动证书不可用"
             }
           >
             <Switch checked={auto} disabled={!acme.enabled} onChange={setAuto} />
           </Field>
-          {auto ? (
-            <p className="nginx-hint">
-              证书由 {primary || "server_name"} 所在的卡片自行申请，保存在卡上，证书库只做镜像。请确认域名已解析到该卡且 80
-              端口可达。
-            </p>
-          ) : (
+          {auto ? null : (
             <Field label="证书" hint="来自证书库（只读），保存时随配置下发到卡片">
               <select
                 className="nginx-input"
@@ -747,12 +773,10 @@ function SiteEditor({
           )}
           {auto && report?.error ? <p className="nginx-error">{report.error}</p> : null}
           {auto && report && !report.error && report.notAfter ? (
-            <p className="nginx-hint">当前证书 {report.notAfter.slice(0, 10)} 到期。</p>
+            <p className="nginx-hint">证书 {report.notAfter.slice(0, 10)} 到期</p>
           ) : null}
         </>
-      ) : (
-        <p className="nginx-hint">仅 80 端口时不配置证书（先给某个端口勾上 TLS）。</p>
-      )}
+      ) : null}
       {tlsOn ? (
         <Field label="TLS 版本" hint="留空默认 TLSv1.2 TLSv1.3">
           <input
@@ -769,7 +793,7 @@ function SiteEditor({
         </Field>
       ) : null}
 
-      <SubHead>
+      <SubHead hint="WebSocket：转发 Upgrade/Connection 头；压缩只透传客户端的扩展协商，nginx 本身不能压缩 ws 载荷。">
         WebSocket
         <Switch
           checked={site.ws.enabled}
@@ -809,7 +833,7 @@ function SiteEditor({
         </div>
       ) : null}
 
-      <SubHead>
+      <SubHead hint="gRPC：生成 grpc_pass 路由并放开 HTTP/2 与长连接；缓冲大小默认 4k。">
         gRPC
         <Switch
           checked={site.grpc.enabled}
@@ -863,7 +887,9 @@ function SiteEditor({
         </div>
       ) : null}
 
-      <SubHead>HTTP</SubHead>
+      <SubHead hint="server 级 http 参数：请求体上限、keepalive、发送超时与 proxy 三件套超时；gzip 打开后可填级别与类型。">
+        HTTP
+      </SubHead>
       <div className="nginx-grid">
         <Field label="最大请求体">
           <input
@@ -955,7 +981,9 @@ function SiteEditor({
         </div>
       ) : null}
 
-      <SubHead>路由（location）</SubHead>
+      <SubHead hint="location：path + 类型（proxy 反代、grpc 转发、static 静态目录）+ 目标地址或本地根目录，按顺序生成。">
+        路由（location）
+      </SubHead>
       <div className="nginx-locations">
         {(site.locations ?? []).map((loc, i) => (
           <div className="nginx-location" key={loc.id}>
@@ -1005,7 +1033,7 @@ function SiteEditor({
             <button
               type="button"
               className="nginx-icon-danger"
-              title="删除路由"
+              aria-label="删除路由"
               onClick={() =>
                 patch((s) => ({ ...s, locations: (s.locations ?? []).filter((_, j) => j !== i) }))
               }
@@ -1081,18 +1109,21 @@ function CertLibrary({
 
   return (
     <section className="nginx-certs">
-      <button type="button" className="nginx-certs-toggle" onClick={() => setOpen((v) => !v)}>
-        <span>{open ? "▾" : "▸"} 证书库</span>
-        <span className="nginx-group-count">{certs.length}</span>
-      </button>
+      <div className="nginx-certs-head">
+        <button type="button" className="nginx-certs-toggle" onClick={() => setOpen((v) => !v)}>
+          <span>{open ? "▾" : "▸"} 证书库</span>
+          <span className="nginx-group-count">{certs.length}</span>
+        </button>
+        <Hint
+          label="证书库说明"
+          text={
+            "证书由卡片上的内置 ACME 客户端签发和续期，这里只允许下载与删除。" +
+            (acme.enabled ? `续期在到期前 ${acme.renewBeforeDays || 30} 天开始。` : "当前 Master 未启用 ACME。")
+          }
+        />
+      </div>
       {open ? (
         <div className="nginx-certs-body">
-          <p className="nginx-hint">
-            证书由卡片上的内置 ACME 客户端签发和续期，这里只允许下载与删除。
-            {acme.enabled
-              ? `续期在到期前 ${acme.renewBeforeDays || 30} 天开始。`
-              : " 当前 Master 未启用 ACME。"}
-          </p>
           {certs.map((c) => {
             const days = c.notAfter ? Math.round((new Date(c.notAfter).getTime() - Date.now()) / 86400000) : null;
             return (
@@ -1108,6 +1139,7 @@ function CertLibrary({
                 <button
                   type="button"
                   className="nginx-linkbtn"
+                  aria-label="下载证书 zip：证书链与私钥"
                   title="下载 zip（证书链 + 私钥）"
                   disabled={busy === c.id}
                   onClick={() => void download(c)}
@@ -1117,7 +1149,7 @@ function CertLibrary({
                 <button
                   type="button"
                   className="nginx-icon-danger"
-                  title="删除证书"
+                  aria-label="删除证书"
                   onClick={() => void remove(c)}
                 >
                   ✕
@@ -1125,7 +1157,7 @@ function CertLibrary({
               </div>
             );
           })}
-          {certs.length === 0 ? <p className="nginx-hint">还没有证书，给网站打开「自动申请并续期」即可。</p> : null}
+          {certs.length === 0 ? <p className="nginx-hint">没有证书</p> : null}
           {failures.map((r) => (
             <p className="nginx-error" key={r.domains.join(",")}>
               {r.domains[0]}: {r.error}
@@ -1147,8 +1179,9 @@ function StatusBadge({ mother }: { mother: NginxNode }) {
   if (!st) return <span className="nginx-badge is-idle">等待回传</span>;
   if (st.error) {
     return (
-      <span className="nginx-badge is-error" title={st.error}>
-        错误
+      <span className="nginx-badge-with-hint">
+        <span className="nginx-badge is-error">错误</span>
+        <Hint label="Nginx 错误" text={st.error} />
       </span>
     );
   }
@@ -1159,15 +1192,22 @@ function StatusBadge({ mother }: { mother: NginxNode }) {
 function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
     <label className="nginx-field">
-      <span className="nginx-field-label">{label}</span>
+      <span className="nginx-field-label">
+        {label}
+        {hint ? <Hint text={hint} /> : null}
+      </span>
       {children}
-      {hint ? <span className="nginx-field-hint">{hint}</span> : null}
     </label>
   );
 }
 
-function SubHead({ children }: { children: ReactNode }) {
-  return <div className="nginx-subhead">{children}</div>;
+function SubHead({ children, hint }: { children: ReactNode; hint?: string }) {
+  return (
+    <div className="nginx-subhead">
+      {children}
+      {hint ? <Hint text={hint} /> : null}
+    </div>
+  );
 }
 
 function Switch({

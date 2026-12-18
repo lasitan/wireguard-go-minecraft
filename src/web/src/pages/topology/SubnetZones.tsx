@@ -6,30 +6,35 @@ import { getZoneRect, resetZoneRect } from "../../topology/ZoneLayoutStore";
 import { subnetZones, type SubnetZone } from "../../topology/SubnetGroups";
 import { useSubnetZoneDrag } from "./useSubnetZoneDrag";
 import { useSubnetZoneResize, type ZoneEdge } from "./useSubnetZoneResize";
+import { useCoarsePointer } from "../../ui/useCoarsePointer";
 
 const BAR_H = 28;
 const BAR_INSET = 10;
+/** Finger-sized drag band around the 28px bar (invisible, never changes the look). */
+const BAR_TOUCH_H = 48;
 const HANDLE_EDGE = 8;
 const HANDLE_CORNER = 14;
+const HANDLE_EDGE_TOUCH = 22;
+const HANDLE_CORNER_TOUCH = 30;
 const ZONE_RADIUS = 14;
 
 const EDGES: ZoneEdge[] = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
 
 type Box = { minX: number; minY: number; maxX: number; maxY: number };
 
-function handleBox(edge: ZoneEdge, b: Box): Box {
+function handleBox(edge: ZoneEdge, b: Box, edgePx = HANDLE_EDGE, cornerPx = HANDLE_CORNER): Box {
   const { minX, minY, maxX, maxY } = b;
-  const halfE = HANDLE_EDGE / 2;
-  const halfC = HANDLE_CORNER / 2;
+  const halfE = edgePx / 2;
+  const halfC = cornerPx / 2;
   switch (edge) {
     case "n":
-      return { minX: minX + HANDLE_CORNER, minY: minY - halfE, maxX: maxX - HANDLE_CORNER, maxY: minY + halfE };
+      return { minX: minX + cornerPx, minY: minY - halfE, maxX: maxX - cornerPx, maxY: minY + halfE };
     case "s":
-      return { minX: minX + HANDLE_CORNER, minY: maxY - halfE, maxX: maxX - HANDLE_CORNER, maxY: maxY + halfE };
+      return { minX: minX + cornerPx, minY: maxY - halfE, maxX: maxX - cornerPx, maxY: maxY + halfE };
     case "w":
-      return { minX: minX - halfE, minY: minY + HANDLE_CORNER, maxX: minX + halfE, maxY: maxY - HANDLE_CORNER };
+      return { minX: minX - halfE, minY: minY + cornerPx, maxX: minX + halfE, maxY: maxY - cornerPx };
     case "e":
-      return { minX: maxX - halfE, minY: minY + HANDLE_CORNER, maxX: maxX + halfE, maxY: maxY - HANDLE_CORNER };
+      return { minX: maxX - halfE, minY: minY + cornerPx, maxX: maxX + halfE, maxY: maxY - cornerPx };
     case "nw":
       return { minX: minX - halfC, minY: minY - halfC, maxX: minX + halfC, maxY: minY + halfC };
     case "ne":
@@ -66,6 +71,7 @@ function SubnetZoneItem({
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
+  const coarse = useCoarsePointer();
   const label = getSubnetLabel(zone.prefix);
   const box: Box = { minX: zone.minX, minY: zone.minY, maxX: zone.maxX, maxY: zone.maxY };
   const w = box.maxX - box.minX;
@@ -73,7 +79,13 @@ function SubnetZoneItem({
   const barW = Math.max(150, Math.min(w - BAR_INSET * 2, 340));
   const barX = box.minX + BAR_INSET;
   const barY = box.minY + 8;
+  const barTouchY = barY + BAR_H / 2 - BAR_TOUCH_H / 2;
   const hasCustomSize = !!getZoneRect(zone.prefix);
+
+  const startRename = () => {
+    setDraft(label);
+    setEditing(true);
+  };
 
   useEffect(() => {
     if (!editing) setDraft(label);
@@ -91,11 +103,20 @@ function SubnetZoneItem({
 
       <g
         className="subnet-zone-bar"
-        onPointerDown={(e) => drag.onPointerDown(e, zone)}
+        onPointerDown={(e) => drag.onPointerDown(e, zone, startRename)}
         onPointerMove={drag.onPointerMove}
         onPointerUp={drag.onPointerUp}
         onPointerCancel={drag.onPointerUp}
       >
+        {/* Fingers only: a 48px drag band around the 28px bar. */}
+        <rect
+          className="subnet-zone-bar-hit"
+          x={barX}
+          y={barTouchY}
+          width={barW}
+          height={BAR_TOUCH_H}
+          rx={12}
+        />
         <rect className="subnet-zone-bar-bg" x={barX} y={barY} width={barW} height={BAR_H} rx={9} />
         {editing ? null : (
           <>
@@ -105,8 +126,7 @@ function SubnetZoneItem({
               y={barY + BAR_H / 2 + 4}
               onDoubleClick={(e) => {
                 e.stopPropagation();
-                setDraft(label);
-                setEditing(true);
+                startRename();
               }}
             >
               {label || zone.prefix}
@@ -150,7 +170,12 @@ function SubnetZoneItem({
       ) : null}
 
       {EDGES.map((edge) => {
-        const hb = handleBox(edge, box);
+        const hb = handleBox(
+          edge,
+          box,
+          coarse ? HANDLE_EDGE_TOUCH : HANDLE_EDGE,
+          coarse ? HANDLE_CORNER_TOUCH : HANDLE_CORNER,
+        );
         return (
           <rect
             key={edge}

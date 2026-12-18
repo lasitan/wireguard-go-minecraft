@@ -84,6 +84,21 @@
 .subnet-zone-bar {
   pointer-events: auto;
   cursor: move;
+  touch-action: none;
+}
+/* Invisible finger-sized band; only exists on coarse pointers. */
+.subnet-zone-bar-hit {
+  fill: transparent;
+  pointer-events: none;
+}
+@media (pointer: coarse) {
+  .subnet-zone-bar-hit {
+    pointer-events: auto;
+  }
+  /* The bar itself is 28px: keep double-tap-to-rename feeling immediate. */
+  .subnet-zone-title {
+    font-size: 13px;
+  }
 }
 .subnet-zone-bar-bg {
   fill: rgba(255, 255, 255, 0.72);
@@ -112,10 +127,11 @@
   user-select: none;
 }
 
-/* 8 invisible resize hit areas (4 edges + 4 corners). */
+/* 8 invisible resize hit areas (4 edges + 4 corners); grown on touch. */
 .subnet-zone-handle {
   fill: transparent;
   pointer-events: auto;
+  touch-action: none;
 }
 .zh-n,
 .zh-s {
@@ -175,27 +191,40 @@
 }
 
 /*
- * Edge flow only when not reduced-motion; paused while stage is moving.
+ * Edge flow: while a link is green its dashes drift toward the Master. This is
+ * a data indicator, not decoration, so it runs even under
+ * `prefers-reduced-motion` — just at half speed there. Decorative motion
+ * (pulses, card float) still stops.
+ *
+ * Pausing while the stage moves is a paint-cost guard; `is-moving` is cleared
+ * by the motion watchdog in `app/MotionWatchdog.ts`, so a lost pointer can
+ * never leave the flow frozen.
  */
-@media (prefers-reduced-motion: no-preference) {
-  .mesh-edge.kind-solid.status-green.is-flowing {
-    animation: edge-flow-solid 2.8s linear infinite;
-  }
-  .mesh-edge.kind-dashed.status-green.is-flowing {
-    animation: edge-flow-dashed 3.6s linear infinite;
-  }
-  .mesh-edge.kind-gateway.status-green.is-flowing {
-    animation: edge-flow-gateway 2.4s linear infinite;
-  }
+.mesh-edge.kind-solid.status-green.is-flowing {
+  animation: edge-flow-solid 2.8s linear infinite;
+}
+.mesh-edge.kind-dashed.status-green.is-flowing {
+  animation: edge-flow-dashed 3.6s linear infinite;
+}
+.mesh-edge.kind-gateway.status-green.is-flowing {
+  animation: edge-flow-gateway 2.4s linear infinite;
 }
 @media (prefers-reduced-motion: reduce) {
-  .mesh-edge.is-flowing,
   .magnet-hot .node-card,
   .magnet-ghost rect,
   .magnet-ghost path,
   .update-pill .badge-dot,
   .link-pulse {
     animation: none !important;
+  }
+  .mesh-edge.kind-solid.status-green.is-flowing {
+    animation-duration: 5.6s;
+  }
+  .mesh-edge.kind-dashed.status-green.is-flowing {
+    animation-duration: 7.2s;
+  }
+  .mesh-edge.kind-gateway.status-green.is-flowing {
+    animation-duration: 4.8s;
   }
 }
 

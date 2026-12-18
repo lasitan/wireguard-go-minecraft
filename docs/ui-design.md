@@ -85,8 +85,9 @@ font-family: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", syste
 | 相机飞行 / 位置补间 | 320–380ms | `cubic-bezier(0.2, 0, 0, 1)` |
 | 直接操作（拖拽、缩放） | 0ms | **MUST** 无缓动，逐帧跟手 |
 
-- **MUST** 尊重 `prefers-reduced-motion: reduce`：关闭流动、脉冲、飞行，只保留位置瞬时更新。
-- 只动画 `transform` 与 `opacity`；**MUST NOT** 动画 `filter`、`box-shadow`、`stroke-dashoffset`（Safari 上代价高且易失效）。
+- **MUST** 尊重 `prefers-reduced-motion: reduce`：关闭装饰性动效（脉冲、浮动、飞行、开合位移），只保留位置瞬时更新。
+- **唯一例外**：拓扑上绿色边的 `stroke-dashoffset` 流向（朝母卡的流动虚线）是**数据指示**而不是装饰，`reduce` 下保留但时长翻倍（2.8s→5.6s / 3.6s→7.2s / 2.4s→4.8s），避免快速位移引起不适。
+- 只动画 `transform` 与 `opacity`；**MUST NOT** 动画 `filter`、`box-shadow`。`stroke-dashoffset` 只允许用于上述边流动，且**MUST NOT** 用 `transition` 实现。
 
 ---
 
@@ -130,15 +131,35 @@ font-family: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", syste
 - 中文优先，按钮动词开头（"保存"、"重新分配"），不用"确定/取消"堆砌。
 - 标题用名词短语（"网络组"、"传输配置"），不加句号。
 - 空状态必须说明下一步（例："等待 Agent 持 key 入网…" 已符合）。
+- **界面上只写名称**：功能名称（"网站列表"、"监听端口"、"证书"）与实体名称（卡片名、站点名、证书名、地址、端口）。任何"为什么/怎么做"的解释句**MUST NOT** 直接印在页面上，一律放进 `ui/Hint.tsx` 的 `?` 提示符号（悬停展开、点击/点按固定、键盘聚焦同样展开，气泡用 portal + `position: fixed`，不会被滚动容器裁掉）。
+- 例外：真实状态与错误（"离线"、"未运行"、"证书 2027-01-01 到期"、接口报错）属于数据，可以直接显示。
 
 ---
 
-## 10. 检查清单（提交前自查）
+## 10. 触屏（与鼠标同权）
+
+所有操作都必须能用一根手指完成，桌面尺寸与观感不变，只放大不可见的命中区：
+
+| 场景 | 规则 |
+|---|---|
+| 命中区 | `@media (pointer: coarse)` 下按钮/开关/图标 ≥ 40–44pt；`.icon-btn` 40×40；抽屉缩放边 8px → 18px、角 → 26px；网络组标题栏 28px 视觉 + 48px 透明拖动带（`.subnet-zone-bar-hit`）；缩放把手 8/14 → 22/30 |
+| 只有 hover 才出现的东西 | **MUST** 在 `@media (hover: none)` 下默认可见（如 `.edit-hint`） |
+| `title` 提示 | 触屏没有 hover：解释改 `Hint`；纯图标按钮至少要有 `aria-label` |
+| 双击 | 触屏不稳定：网络组标题栏**长按 450ms** 改名（`LONG_PRESS_MS`），双击仍对鼠标有效 |
+| 手势 | 画布 `touch-action: none`（自管平移/双指缩放）；面板滚动区 `touch-action: pan-y` + `overscroll-behavior: contain` + `-webkit-overflow-scrolling: touch` |
+| 输入框 | `pointer: coarse` 下字号 16px（否则 iOS 聚焦会放大整页） |
+| 手势中断 | `pointercancel` / 窗口失焦 / 切标签页 / 右键菜单都必须清理拖拽态（`app/MotionWatchdog.ts`），否则 `.stage.is-moving` 常驻，边流动与路由一起僵死 |
+
+---
+
+## 11. 检查清单（提交前自查）
 
 - [ ] 间距、尺寸都是 4 的倍数
-- [ ] 可点击区域 ≥ 28px，键盘可达，focus 环可见
-- [ ] 拖拽只在标题栏命中，边框缩放光标正确
+- [ ] 可点击区域 ≥ 28px（鼠标）/ 40–44px（触屏），键盘可达，focus 环可见
+- [ ] 页面上没有解释句：解释都在 `Hint` 的 `?` 里，`title` 不是唯一来源
+- [ ] 只有 hover 才出现的内容在 `@media (hover: none)` 下也可见
+- [ ] 拖拽只在标题栏命中，边框缩放光标正确，长按/`pointercancel` 都能收尾
 - [ ] 无 `filter` / `box-shadow` 动画；`backdrop-filter` 不在实时层上
 - [ ] 没有新增常驻 `foreignObject`
-- [ ] Safari + reduced-motion 下显示与交互正常
+- [ ] Safari + reduced-motion（含 `reduce`）下显示与交互正常，绿色边仍在流动
 - [ ] 位置/尺寸读写在 `ScopedStorage` 命名空间内

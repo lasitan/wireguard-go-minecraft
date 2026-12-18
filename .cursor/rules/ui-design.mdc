@@ -15,16 +15,19 @@ alwaysApply: false
 3. **字体**：`"SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif`；正文 13/400/18，标题 13/590/18，辅助 11/400/15，数字用 `tabular-nums`。不得小于 11px。
 4. **圆角**：控件 6，卡片 10，面板/窗口 12–14，胶囊 999。
 5. **阴影**：两层（`0 0 0 0.5px rgba(0,0,0,.06)` + `0 8px 24px rgba(0,0,0,.10)`）。不得用夸张重阴影。
-6. **动效**：hover 120ms、开合 180–220ms、相机/补间 320–380ms；直接操作（拖拽、缩放）0ms 跟手。只动画 `transform` / `opacity`。必须尊重 `prefers-reduced-motion: reduce`。
+6. **动效**：hover 120ms、开合 180–220ms、相机/补间 320–380ms；直接操作（拖拽、缩放）0ms 跟手。只动画 `transform` / `opacity`。装饰性动效必须尊重 `prefers-reduced-motion: reduce`（关闭）；**唯一例外**是绿色边的 `stroke-dashoffset` 流向（数据指示），`reduce` 下保留但时长翻倍。
 7. **窗口式交互**（网络组、抽屉、浮层）：
    - 只有**标题栏**可拖动，`cursor: move`；整块可拖是 bug
    - 四边 8px、四角 14px 命中区，光标 `ew-resize / ns-resize / nwse-resize / nesw-resize`
-   - 双击标题栏 = 适应内容/还原
+   - 双击标题栏 = 适应内容/还原；触屏用**长按 450ms** 改名
    - 有最小尺寸（240×160），到界即停，不出现负宽高
    - 拖动/缩放中不得触发点击、重命名、画布平移
+   - 触屏命中区放大：标题栏 48px 透明拖动带、把手 22/30、抽屉缩放边 18px、角 26px
 8. **持久化**：位置与尺寸一律走 `core/ScopedStorage.ts` 的 `(浏览器指纹[, origin])` 命名空间，不得直接写 `localStorage` 裸键。
 9. **Safari 兼容**：静态图形用纯 SVG（`rect` / `text`）；常驻内容禁止 `foreignObject`；SVG 表现属性（`stroke` / `fill`）不加 `transition`；全屏背景禁止 `<pattern>` + `vector-effect`。
 10. **性能**：`backdrop-filter` 不得盖在每帧重绘的层上；不给动画元素加 `filter`；新增交互先确认不会导致整树重渲染。
+11. **文案与提示**：页面上只写功能名称与实体名称（卡片名、站点名、端口、地址），解释性句子一律放进 `ui/Hint.tsx` 的 `?` 提示符号（悬停/点按/聚焦都展开）；只有 hover 才出现的内容必须在 `@media (hover: none)` 下默认可见；纯图标按钮必须有 `aria-label`。
+12. **触屏同权**：`@media (pointer: coarse)` 下按钮/开关 ≥ 40–44pt，输入框字号 16px；`pointercancel` / 失焦 / 切标签页必须清理拖拽态（`app/MotionWatchdog.ts`），否则 `.stage.is-moving` 常驻会让绿色边停止流动。
 
 ## NEVER
 

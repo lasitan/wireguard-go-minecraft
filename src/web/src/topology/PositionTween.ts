@@ -55,7 +55,21 @@ export function forgetTween(id: string) {
   tweens.delete(id);
 }
 
+/**
+ * Drop glides that can no longer be running. `tweenPos` deletes its own entry
+ * the frame it lands, but a node that stops being drawn (removed, or absorbed
+ * into a stack) never gets sampled again and would pin `isTweening()` true
+ * forever — which in turn pins the stage in "is-moving" and freezes every
+ * infinite animation on it.
+ */
+export function forgetStaleTweens(now = performance.now()) {
+  for (const [id, tw] of tweens) {
+    if (now - tw.start > DURATION_MS * 2) tweens.delete(id);
+  }
+}
+
 /** True while any card is gliding — callers should skip expensive PCB routing. */
 export function isTweening(): boolean {
+  forgetStaleTweens();
   return tweens.size > 0;
 }
