@@ -197,6 +197,31 @@ func TestRenderWSAndHTTPTimeoutsDoNotDuplicate(t *testing.T) {
 	}
 }
 
+// The generated main config must own its temp paths; leaving them to the distro
+// default makes nginx chown /var/lib/nginx when it starts, which fails with
+// `chown(...) failed (1: Operation not permitted)` for an unprivileged agent.
+func TestRenderOwnsTempPaths(t *testing.T) {
+	out, err := RenderNginx(&NginxConfig{Enabled: true, Sites: []NginxSite{baseSite()}}, nil, nil, "m")
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	main := out.Files[NginxConf]
+	for _, name := range []string{
+		"client_body_temp_path", "proxy_temp_path", "fastcgi_temp_path",
+		"uwsgi_temp_path", "scgi_temp_path",
+	} {
+		want := name + " " + NginxTmpDir + "/"
+		if !strings.Contains(main, want) {
+			t.Fatalf("main config does not own %s\n%s", name, main)
+		}
+	}
+	httpAt := strings.Index(main, "\nhttp {")
+	closeAt := strings.LastIndex(main, "\n}")
+	if p := strings.Index(main, "client_body_temp_path"); p < httpAt || p > closeAt {
+		t.Fatalf("temp paths must sit inside http{}:\n%s", main)
+	}
+}
+
 // The ACME catch-all has to live inside `http`; a top-level `server` makes
 // nginx refuse the whole config ("server" directive is not allowed here).
 func TestRenderAcmeCatchAllInsideHTTP(t *testing.T) {

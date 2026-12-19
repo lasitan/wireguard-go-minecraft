@@ -100,6 +100,70 @@ func TestStripDefaultServer(t *testing.T) {
 	}
 }
 
+// An adopted vhost that says `proxy_pass http://lightsail_backend` only works if
+// the upstream comes along; importing the server blocks alone made nginx answer
+// `host not found in upstream`.
+func TestExtractSharedBlocks(t *testing.T) {
+	snips := ExtractSharedBlocks(sampleConf)
+	joined := strings.Join(snips, "\n")
+	if !strings.Contains(joined, "upstream app_backend") {
+		t.Fatalf("upstream not lifted out: %q", joined)
+	}
+	if !strings.Contains(joined, "server 127.0.0.1:9000;") {
+		t.Fatalf("upstream body lost: %q", joined)
+	}
+	if strings.Contains(joined, "server_name") || strings.Contains(joined, "proxy_pass") {
+		t.Fatalf("vhost content leaked into the shared block: %q", joined)
+	}
+	if key := SharedKey("upstream app_backend {\n server 127.0.0.1:9000;\n}"); key != "upstream app_backend" {
+		t.Fatalf("SharedKey = %q", key)
+	}
+}
+
+func TestExtractSharedBlocksDirectives(t *testing.T) {
+	conf := `http {
+    log_format main '$remote_addr - $request';
+    limit_req_zone $binary_remote_addr zone=one:10m rate=1r/s;
+    proxy_cache_path /var/cache/nginx levels=1:2 keys_zone=cache1:10m;
+    server {
+        listen 80;
+        server_name a.example;
+        limit_req zone=one burst=5;
+    }
+}`
+	snips := ExtractSharedBlocks(conf)
+	joined := strings.Join(snips, "\n")
+	for _, want := range []string{"log_format main", "limit_req_zone", "proxy_cache_path"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in %q", want, joined)
+		}
+	}
+	if strings.Contains(joined, "limit_req zone=one") {
+		t.Fatalf("server-level directive lifted out: %q", joined)
+	}
+}
+
+// The distro's *_temp_path points into /var/lib/nginx, which nginx chowns to its
+// worker user; when that fails the whole config is refused with
+// `chown(...) failed (1: Operation not permitted)`.
+func TestStripTempPaths(t *testing.T) {
+	in := `server {
+    client_body_temp_path /var/lib/nginx/body;
+    proxy_temp_path /var/lib/nginx/proxy 1 2;
+    server_name a.example;
+    location / { proxy_pass http://127.0.0.1:8080; }
+}`
+	out := StripTempPaths(in)
+	if strings.Contains(out, "/var/lib/nginx") {
+		t.Fatalf("temp paths survived: %q", out)
+	}
+	for _, want := range []string{"server_name a.example;", "proxy_pass http://127.0.0.1:8080;"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("lost %q in %q", want, out)
+		}
+	}
+}
+
 func TestSummarizeNginxConfig(t *testing.T) {
 	servers, ports, tls, targets := SummarizeNginxConfig(sampleConf)
 	if !reflect.DeepEqual(servers, []string{"shop.example.com", "www.shop.example.com", "api.example.com"}) {

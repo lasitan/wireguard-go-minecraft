@@ -204,6 +204,87 @@ func foreignSiteFiles(root string) []string {
 	return files
 }
 
+// foreignSharedFiles are the files that may define http-level names an adopted
+// vhost refers to (upstream / map / geo / log_format / *_zone). nginx.conf is
+// included because hand-written installs keep those blocks inline there, which
+// is exactly the case that produced `host not found in upstream`.
+func foreignSharedFiles(root string) []string {
+	var files []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		fi, err := os.Stat(p)
+		if err != nil || fi.IsDir() || fi.Size() == 0 || seen[p] {
+			return
+		}
+		seen[p] = true
+		files = append(files, p)
+	}
+	add(filepath.Join(root, "nginx.conf"))
+	// Depth is capped: real trees nest two levels (conf.d, sites-enabled, vhosts)
+	// and a runaway walk would read every file under a container image.
+	_ = filepath.WalkDir(root, func(p string, e os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if e.IsDir() {
+			rel, _ := filepath.Rel(root, p)
+			if rel == "." {
+				return nil
+			}
+			if strings.Count(rel, string(filepath.Separator)) >= 2 {
+				return filepath.SkipDir
+			}
+			// Disabled sites are not loaded by the machine's own nginx, so their
+			// definitions would only add names nothing uses.
+			if rel == "sites-available" || rel == "modules-available" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(e.Name(), ".conf") {
+			if real, rerr := filepath.EvalSymlinks(p); rerr == nil {
+				p = real
+			}
+			add(p)
+		}
+		return nil
+	})
+	sort.Strings(files)
+	return files
+}
+
+// sharedDefinitions collects the http-level names an adopted tree defines, minus
+// the ones already present in the imported site files (which are copied verbatim
+// and would otherwise define the same upstream twice).
+func sharedDefinitions(root string, importedBodies []string) []string {
+	defined := map[string]bool{}
+	for _, body := range importedBodies {
+		for _, s := range core.ExtractSharedBlocks(body) {
+			defined[core.SharedKey(s)] = true
+		}
+	}
+	var out []string
+	for _, src := range foreignSharedFiles(root) {
+		b, err := os.ReadFile(src)
+		if err != nil {
+			continue
+		}
+		for _, s := range core.ExtractSharedBlocks(string(b)) {
+			key := core.SharedKey(s)
+			if key == "" || defined[key] {
+				continue
+			}
+			defined[key] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// sharedFileName is the single file holding adopted http-level definitions. It
+// sorts first so upstreams exist before any vhost that references them.
+const sharedFileName = "00-shared.conf"
+
 // importForeignSites copies the adopted config into core.NginxImportedDir and
 // returns the summaries plus a signature of the source config (so a change on
 // the machine triggers a rewrite even when Master's hash is unchanged).
@@ -250,7 +331,7 @@ func importForeignInto(root, dest string) ([]core.NginxImportedSite, string, err
 		}
 		name := fmt.Sprintf("%02d-%s.conf", i+1, safeName(strings.TrimSuffix(filepath.Base(e.source), ".conf")))
 		body := fmt.Sprintf("# imported from %s\n# adopted by lasitan-cluster: served as-is, edit the original file\n",
-			e.source) + core.StripDefaultServer(e.body)
+			e.source) + core.StripTempPaths(core.StripDefaultServer(e.body))
 		if !strings.HasSuffix(body, "\n") {
 			body += "\n"
 		}
@@ -274,6 +355,30 @@ func importForeignInto(root, dest string) ([]core.NginxImportedSite, string, err
 			Targets: targets,
 		})
 	}
+	// Adopted vhosts keep referring to upstreams, maps and zones the machine
+	// defined outside its server blocks. Without them nginx refuses the whole
+	// tree with `host not found in upstream "<name>"`.
+	var bodies []string
+	for _, e := range entries {
+		bodies = append(bodies, e.body)
+	}
+	shared := sharedDefinitions(root, bodies)
+	if len(shared) > 0 {
+		body := "# shared definitions adopted from this machine's nginx\n" +
+			"# adopted by lasitan-cluster: served as-is, edit the original file\n\n" +
+			strings.Join(shared, "\n\n") + "\n"
+		full := filepath.Join(dest, sharedFileName)
+		if cur, err := os.ReadFile(full); err != nil || string(cur) != body {
+			if err := os.WriteFile(full, []byte(body), 0640); err != nil {
+				return sites, "", err
+			}
+		}
+		keep[sharedFileName] = true
+		hash.Write([]byte(sharedFileName))
+		hash.Write([]byte{0})
+		hash.Write([]byte(body))
+		hash.Write([]byte{0})
+	}
 	// Drop files whose source disappeared from the machine.
 	if old, err := os.ReadDir(dest); err == nil {
 		for _, f := range old {
@@ -284,7 +389,7 @@ func importForeignInto(root, dest string) ([]core.NginxImportedSite, string, err
 		}
 	}
 	sig := hex.EncodeToString(hash.Sum(nil))[:12]
-	if len(sites) == 0 {
+	if len(sites) == 0 && len(shared) == 0 {
 		sig = ""
 	}
 	return sites, sig, nil
@@ -300,6 +405,11 @@ func diskImportedSites() []core.NginxImportedSite {
 	var out []core.NginxImportedSite
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") {
+			continue
+		}
+		// The shared-definition file holds upstreams and zones, not a site: it
+		// has no server_name or port to show.
+		if e.Name() == sharedFileName {
 			continue
 		}
 		body, err := os.ReadFile(filepath.Join(core.NginxImportedDir, e.Name()))
@@ -352,32 +462,6 @@ func copyImportedSites(tmp string) error {
 		}
 	}
 	return nil
-}
-
-// quarantineImported moves the adopted files out of the live tree so the
-// managed config can be tested without them. Returns how many files moved.
-func quarantineImported() (int, error) {
-	dir := core.NginxImportedDir
-	if !fileExists(dir) {
-		return 0, nil
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return 0, err
-	}
-	moved := 0
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") {
-			continue
-		}
-		moved++
-	}
-	off := core.NginxDir + "/imported.off"
-	_ = os.RemoveAll(off)
-	if err := os.Rename(dir, off); err != nil {
-		return 0, err
-	}
-	return moved, nil
 }
 
 // runCapture runs a command with a deadline and returns its combined output.

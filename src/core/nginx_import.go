@@ -177,6 +177,147 @@ func SummarizeNginxConfig(body string) (servers []string, ports []int, tls bool,
 	return servers, ports, tls, targets
 }
 
+// sharedBlocks are http-level blocks an adopted vhost may reference by name.
+// Importing only server{} blocks leaves those names undefined, and nginx then
+// refuses the whole tree with `host not found in upstream "<name>"`.
+var sharedBlocks = map[string]bool{
+	"upstream": true,
+	"map":      true,
+	"geo":      true,
+}
+
+// sharedDirectives are http-level single-line directives a vhost may reference
+// (limit_req zone=..., proxy_cache ..., log_format ...). Same reasoning as
+// sharedBlocks: without them the adopted servers cannot be loaded.
+var sharedDirectives = map[string]bool{
+	"log_format":         true,
+	"limit_req_zone":     true,
+	"limit_conn_zone":    true,
+	"limit_zone":         true,
+	"proxy_cache_path":   true,
+	"fastcgi_cache_path": true,
+	"uwsgi_cache_path":   true,
+	"scgi_cache_path":    true,
+}
+
+// ExtractSharedBlocks returns the http-level definitions in body that a server{}
+// block may refer to: upstream / map / geo blocks plus log-format, cache and
+// limit directives. Snippets are verbatim so the adopted behaviour is unchanged;
+// the caller dedupes them by SharedKey.
+func ExtractSharedBlocks(body string) []string {
+	var out []string
+	var stack []string
+	stmtStart, wordStart := -1, -1
+	blockStart := -1
+	var word, first strings.Builder
+	// A conf.d file imported as-is sits directly inside our http{} block, so its
+	// own top level is http level too; nginx.conf keeps the same names one level
+	// down. Both positions count.
+	atHTTP := func() bool {
+		return len(stack) == 0 || (len(stack) == 1 && stack[0] == "http")
+	}
+
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		switch {
+		case c == '#':
+			for i < len(body) && body[i] != '\n' {
+				i++
+			}
+		case c == '"' || c == '\'':
+			quote := c
+			for i++; i < len(body); i++ {
+				if body[i] == '\\' {
+					i++
+					continue
+				}
+				if body[i] == quote {
+					break
+				}
+			}
+		case c == '{':
+			// The block name is the statement's first word: `upstream name {`
+			// ends with the upstream's own name, not with the keyword.
+			name := first.String()
+			word.Reset()
+			wordStart = -1
+			if atHTTP() && sharedBlocks[name] {
+				blockStart = stmtStart
+			}
+			stack = append(stack, name)
+			stmtStart = -1
+			first.Reset()
+		case c == '}':
+			word.Reset()
+			wordStart = -1
+			if len(stack) == 0 {
+				continue
+			}
+			top := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if blockStart >= 0 && atHTTP() && sharedBlocks[top] {
+				out = append(out, strings.TrimSpace(body[blockStart:i+1]))
+				blockStart = -1
+			}
+			stmtStart = -1
+			first.Reset()
+		case c == ';':
+			if atHTTP() && stmtStart >= 0 {
+				name := first.String()
+				snippet := strings.TrimSpace(body[stmtStart : i+1])
+				if sharedDirectives[name] && !strings.Contains(snippet, "\n") {
+					out = append(out, snippet)
+				}
+			}
+			word.Reset()
+			wordStart = -1
+			stmtStart = -1
+			first.Reset()
+		case c == ' ' || c == '\t' || c == '\r' || c == '\n':
+			word.Reset()
+			wordStart = -1
+		default:
+			if wordStart < 0 {
+				wordStart = i
+			}
+			if stmtStart < 0 {
+				stmtStart = i
+			}
+			// Only the statement's first word names the directive.
+			if stmtStart == wordStart {
+				first.WriteByte(c)
+			}
+			word.WriteByte(c)
+		}
+	}
+	return out
+}
+
+var reTempPath = regexp.MustCompile(`(?mi)^[ \t]*(?:client_body_temp_path|proxy_temp_path|fastcgi_temp_path|uwsgi_temp_path|scgi_temp_path)[ \t]+[^;\n]*;[ \t]*\r?\n?`)
+
+// StripTempPaths removes *_temp_path directives from an adopted file. They point
+// at the distro's own cache directories (/var/lib/nginx/...), which nginx tries
+// to chown to its worker user; when that fails the whole config is refused with
+// `chown(...) failed (1: Operation not permitted)`. The managed main config sets
+// these paths inside our own tree instead, so the adopted site still works.
+func StripTempPaths(body string) string {
+	return reTempPath.ReplaceAllString(body, "")
+}
+
+// SharedKey identifies a snippet returned by ExtractSharedBlocks so the agent can
+// drop duplicates: two definitions of the same upstream or map make nginx refuse
+// the whole tree, and adopted files often repeat what nginx.conf carries inline.
+func SharedKey(snippet string) string {
+	fields := strings.Fields(snippet)
+	if len(fields) == 0 {
+		return ""
+	}
+	if sharedBlocks[fields[0]] && len(fields) > 1 {
+		return fields[0] + " " + fields[1]
+	}
+	return strings.Join(fields, " ")
+}
+
 // listenPort reads the port out of one listen value: "80", "443 ssl",
 // "[::]:443", "127.0.0.1:8080", "unix:/run/x.sock".
 func listenPort(v string) (int, bool) {

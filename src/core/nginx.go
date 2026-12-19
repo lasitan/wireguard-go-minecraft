@@ -31,6 +31,11 @@ const (
 	NginxImportedDir = NginxDir + "/imported"
 	NginxLogDir      = "/var/log/lasitan-nginx"
 	NginxPID         = "/run/lasitan-nginx.pid"
+	// NginxTmpDir holds the request-body and proxy caches. Keeping them inside
+	// our own tree means nginx never touches /var/lib/nginx, whose ownership on
+	// a packaged install makes `nginx -t` fail with chown(...) not permitted
+	// whenever the agent does not run as root.
+	NginxTmpDir = NginxDir + "/tmp"
 	// NginxAcmeWebroot holds the HTTP-01 challenge files the ACME client writes
 	// and the managed nginx serves under /.well-known/acme-challenge/.
 	NginxAcmeWebroot = NginxDir + "/acme"
@@ -599,6 +604,15 @@ http {
     gzip_min_length 1024;
     gzip_types text/plain text/css application/json application/javascript application/wasm image/svg+xml;
     access_log ` + NginxLogDir + `/access.log;
+    # Temp paths live in our own tree: the distro build points them at
+    # /var/lib/nginx, which nginx cannot chown to its worker user when the agent
+    # is not root, and the config test then dies with
+    # chown(...) failed (Operation not permitted).
+    client_body_temp_path ` + NginxTmpDir + `/client_body;
+    proxy_temp_path ` + NginxTmpDir + `/proxy;
+    fastcgi_temp_path ` + NginxTmpDir + `/fastcgi;
+    uwsgi_temp_path ` + NginxTmpDir + `/uwsgi;
+    scgi_temp_path ` + NginxTmpDir + `/scgi;
 
     include ` + NginxSitesDir + `/*.conf;
     # vhosts adopted from this machine's own nginx; served unchanged

@@ -105,6 +105,13 @@ func (m *nginxManager) reconcile(d *core.DesiredNginx) error {
 		m.status.UpdatedAt = now
 		return err
 	}
+	// Every step below (package install, writing /etc/lasitan, importing the
+	// machine's own config, binding :80, chowning temp dirs) needs root. Fail once
+	// with that cause instead of letting apt and nginx each report a symptom.
+	if err := ensurePrivilege(); err != nil {
+		m.publish(core.NginxStatus{Installed: installed, Version: version, Running: pidRunning(), Error: err.Error(), UpdatedAt: now})
+		return err
+	}
 	// Adopt whatever nginx this card already had before touching anything: it
 	// owns the ports we are about to bind and the sites the operator serves.
 	if err := m.adoptLocked(); err != nil {
@@ -204,6 +211,13 @@ func (m *nginxManager) writeTree(d *core.DesiredNginx) error {
 	if err := os.MkdirAll(filepath.Join(tmp, "acme", ".well-known", "acme-challenge"), 0755); err != nil {
 		return err
 	}
+	// Temp paths referenced by the generated main config (and inherited by every
+	// site that does not override them) must exist before `nginx -t` runs.
+	for _, sub := range []string{"client_body", "proxy", "fastcgi", "uwsgi", "scgi"} {
+		if err := os.MkdirAll(filepath.Join(tmp, "tmp", sub), 0750); err != nil {
+			return err
+		}
+	}
 	for path, body := range d.Files {
 		rel, ok := strings.CutPrefix(path, core.NginxDir+"/")
 		if !ok {
@@ -248,18 +262,24 @@ func (m *nginxManager) writeTree(d *core.DesiredNginx) error {
 	}
 	// Validate here; on failure restore the backup tree.
 	if err := testConfig(); err != nil {
-		// Adopted files can clash with the managed tree (a duplicate upstream
-		// name, a port we just took, a syntax error in an old include). Serve the
-		// managed sites alone rather than leaving the card without nginx, and
-		// report which files were left out.
-		if moved, qerr := quarantineImported(); qerr == nil && moved > 0 {
-			if retry := testConfig(); retry == nil {
-				m.importError = fmt.Sprintf("原有配置有 %d 个文件与纳管配置冲突，暂未加载: %v", moved, err)
-				for i := range m.imported {
-					m.imported[i].Rejected = lastLine(err.Error())
-				}
-				return nil
+		// Adopted files can clash with the managed tree (an undefined upstream, a
+		// port we just took, a syntax error in an old include). Quarantine only the
+		// files that actually break the config: dropping the whole imported dir
+		// would take every working adopted site down with one bad file.
+		if moved, qerr := quarantineBadImported(); qerr == nil && len(moved) > 0 {
+			reason := nginxReason(err.Error())
+			m.importError = fmt.Sprintf("原有配置有 %d 个文件未能加载: %s，原因 %s",
+				len(moved), strings.Join(moved, "、"), reason)
+			off := map[string]bool{}
+			for _, name := range moved {
+				off[name] = true
 			}
+			for i := range m.imported {
+				if off[m.imported[i].Name] {
+					m.imported[i].Rejected = reason
+				}
+			}
+			return nil
 		}
 		_ = os.RemoveAll(core.NginxDir)
 		if fileExists(bak) {
@@ -269,6 +289,44 @@ func (m *nginxManager) writeTree(d *core.DesiredNginx) error {
 		return err
 	}
 	return nil
+}
+
+// quarantineBadImported finds the adopted files that break the config by taking
+// them out one at a time, keeping out only those whose removal makes `nginx -t`
+// pass. Everything else goes back untouched.
+func quarantineBadImported() ([]string, error) {
+	entries, err := os.ReadDir(core.NginxImportedDir)
+	if err != nil {
+		return nil, err
+	}
+	off := core.NginxDir + "/imported.off"
+	var moved []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") {
+			continue
+		}
+		src := filepath.Join(core.NginxImportedDir, e.Name())
+		if err := os.MkdirAll(off, 0750); err != nil {
+			return moved, err
+		}
+		dst := filepath.Join(off, e.Name())
+		_ = os.Remove(dst)
+		if err := os.Rename(src, dst); err != nil {
+			return moved, err
+		}
+		if testConfig() == nil {
+			// Removing this one fixed the config: leave it out for good.
+			moved = append(moved, e.Name())
+			continue
+		}
+		if err := os.Rename(dst, src); err != nil {
+			return moved, err
+		}
+	}
+	if len(moved) > 0 && testConfig() != nil {
+		return moved, fmt.Errorf("配置仍有错误")
+	}
+	return moved, nil
 }
 
 func safeName(s string) string {
@@ -308,23 +366,34 @@ func installNginx() error {
 	type installer struct {
 		bin  string
 		args []string
+		// env is passed through `env` rather than cmd.Env because sudo strips the
+		// caller's environment; without it debconf would ask questions nobody
+		// answers and the install would hang until the timeout.
+		env []string
 	}
 	candidates := []installer{
-		{"apt-get", []string{"-o", "Dpkg::Options::=--force-confold", "install", "-y", "nginx"}},
-		{"dnf", []string{"install", "-y", "nginx"}},
-		{"yum", []string{"install", "-y", "nginx"}},
-		{"apk", []string{"add", "nginx"}},
-		{"zypper", []string{"--non-interactive", "install", "nginx"}},
+		{"apt-get", []string{"-o", "Dpkg::Options::=--force-confold", "install", "-y", "nginx"},
+			[]string{"DEBIAN_FRONTEND=noninteractive"}},
+		{"dnf", []string{"install", "-y", "nginx"}, nil},
+		{"yum", []string{"install", "-y", "nginx"}, nil},
+		{"apk", []string{"add", "nginx"}, nil},
+		{"zypper", []string{"--non-interactive", "install", "nginx"}, nil},
 	}
 	for _, c := range candidates {
 		path, err := exec.LookPath(c.bin)
 		if err != nil {
 			continue
 		}
-		args := c.args
+		name, args := path, c.args
+		if len(c.env) > 0 {
+			name = "env"
+			args = append(append(append([]string{}, c.env...), path), c.args...)
+		}
+		cmd, err := privilegedCommand(name, args...)
+		if err != nil {
+			return err
+		}
 		fmt.Fprintf(os.Stderr, "lasitan-cluster: installing nginx via %s\n", path)
-		cmd := exec.Command(path, args...)
-		cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
 		var buf bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &buf, &buf
 		if err := cmd.Start(); err != nil {
@@ -335,7 +404,12 @@ func installNginx() error {
 		select {
 		case err := <-done:
 			if err != nil {
-				return fmt.Errorf("%s: %v (%s)", c.bin, err, lastLine(buf.String()))
+				// A package manager that cannot write its cache or lock is not a
+				// package problem; say so once instead of quoting apt's noise.
+				if permissionDenied(buf.String()) {
+					return errNoPrivilege
+				}
+				return fmt.Errorf("%s: %v (%s)", c.bin, err, installReason(buf.String()))
 			}
 			return nil
 		case <-time.After(3 * time.Minute):
@@ -344,6 +418,43 @@ func installNginx() error {
 		}
 	}
 	return fmt.Errorf("no supported package manager found (apt/dnf/yum/apk/zypper)")
+}
+
+// permissionDenied spots the permission keywords of apt/dnf/chown output.
+func permissionDenied(out string) bool {
+	for _, needle := range []string{
+		"Permission denied", "Operation not permitted", "could not open lock file",
+		"Unable to lock", "are you root",
+	} {
+		if strings.Contains(out, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// installReason picks the line that explains a package-manager failure: apt and
+// dnf prefix the real cause with `E:` / `Error:`, everything else is progress
+// noise ("Reading package lists...").
+func installReason(out string) string {
+	var fallback string
+	for _, ln := range strings.Split(strings.TrimSpace(out), "\n") {
+		t := strings.TrimSpace(ln)
+		switch {
+		case t == "", strings.HasPrefix(t, "W:"), strings.HasPrefix(t, "(Reading"), strings.HasPrefix(t, "(Reading database"):
+			continue
+		case strings.HasPrefix(t, "E:"), strings.HasPrefix(t, "Error:"):
+			return strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(t, "E:"), "Error:"))
+		case strings.Contains(t, "Permission denied"), strings.Contains(t, "not permitted"):
+			return t
+		case fallback == "":
+			fallback = t
+		}
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return lastLine(out)
 }
 
 func lastLine(s string) string {
@@ -381,7 +492,11 @@ func nginxReason(out string) string {
 }
 
 func testConfig() error {
-	out, err := exec.Command("nginx", "-t", "-c", core.NginxConf).CombinedOutput()
+	cmd, err := privilegedCommand("nginx", "-t", "-c", core.NginxConf)
+	if err != nil {
+		return fmt.Errorf("nginx -t: %v", err)
+	}
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("nginx -t: %s", nginxReason(string(out)))
 	}
@@ -392,7 +507,11 @@ func reloadOrStart(running bool) error {
 	arg := "-s"
 	if !running {
 		// Plain start: nginx forks into the background using our pid file.
-		out, err := exec.Command("nginx", "-c", core.NginxConf).CombinedOutput()
+		cmd, err := privilegedCommand("nginx", "-c", core.NginxConf)
+		if err != nil {
+			return fmt.Errorf("nginx start: %v", err)
+		}
+		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("nginx start: %s", nginxReason(string(out)))
 		}
@@ -402,15 +521,22 @@ func reloadOrStart(running bool) error {
 		}
 		return nil
 	}
-	out, err := exec.Command("nginx", arg, "reload", "-c", core.NginxConf).CombinedOutput()
+	cmd, err := privilegedCommand("nginx", arg, "reload", "-c", core.NginxConf)
 	if err != nil {
+		return fmt.Errorf("nginx reload: %v", err)
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("nginx reload: %s", nginxReason(string(out)))
 	}
 	return nil
 }
 
 func runNginx(args ...string) error {
-	return exec.Command("nginx", args...).Run()
+	cmd, err := privilegedCommand("nginx", args...)
+	if err != nil {
+		return err
+	}
+	return cmd.Run()
 }
 
 // probeNginxStatus reports the machine's current nginx state without touching

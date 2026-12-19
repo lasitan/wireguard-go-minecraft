@@ -307,6 +307,43 @@
 
 ---
 
+## 修复纳管 nginx 的三类现场错误（2026-12-19，v2.21.4）
+
+### ✅ 现象（同一次纳管，三种报错）
+
+1. `nginx -t: [emerg] chown("/var/lib/nginx/body", 65534) failed (1: Operation not permitted) ... cloudlasitancom.conf:40`
+2. `nginx -t: [emerg] host not found in upstream "lightsail_backend" in /etc/lasitan/nginx/imported/01-...conf`
+3. `install: apt-get: exit status 100 (W: Problem unlinking the file /var/cache/apt/archives/partial/nginx_1.26.3...deb - PrepareFiles (13: Permission denied))`
+
+### ✅ 根因
+
+- **1**：接管来的站点带了 `client_body_temp_path /var/lib/nginx/body`（发行版路径）。nginx 启动时要把它 chown 给 worker 用户（Debian 上是 nobody/65534），agent 不是 root 就 `Operation not permitted`，而这类错误让整份配置被拒。
+- **2**：只搬了 `server{}` 块，`proxy_pass http://lightsail_backend` 依赖的 `upstream` 块留在主配置 `http{}` 里（内联），纳管配置里没有这个名字，nginx 直接拒绝整棵树。
+- **3**：agent 以非 root 运行，apt 连 `/var/cache/apt/archives` 都写不了；`nginx -t` 同理。三个错误其实是同一个前提问题：**这些操作都需要 root**。
+
+### ✅ 修法
+
+- 主配置显式接管 5 个 `*_temp_path` 到 `/etc/lasitan/nginx/tmp/*`，建树时先建目录；导入时 `core.StripTempPaths` 去掉接管文件里的旧临时目录
+- 新增 `core.ExtractSharedBlocks`：提取 `upstream` / `map` / `geo` 块与 `log_format`、`limit_*_zone`、`*_cache_path` 指令，写进 `imported/00-shared.conf`（`00-` 前缀保证先加载），按 `core.SharedKey` 去重（site 文件里已定义的不会再搬，重名 upstream 会整份拒绝）
+- 新增 `agent/nginx_priv_{unix,windows}.go`：root 直接跑，非 root 走免密 `sudo -n`，都不行报「需要 root 权限」；`ensurePrivilege()` 在协调最开始就判断
+- `installNginx()` 改用特权命令（`sudo -n env DEBIAN_FRONTEND=noninteractive apt-get ...`，sudo 会剥环境变量所以要显式 `env`），输出解析用 `installReason()` 取 `E:` / `Error:` 行，权限类错误统一映射成「需要 root 权限」
+- `nginx -t` / start / reload / `-s stop` 全部走特权命令
+- 兜底从「整目录挪走」改成 **按文件定位**：`quarantineBadImported()` 逐个挪走再验，挪掉哪个能过就只留哪个在 `imported.off/`，其余放回
+
+### ✅ 验证
+
+- 云主机 Ubuntu 22.04 + 真实 nginx/1.18.0：带 `00-shared.conf` 的树 `syntax is ok`；把该文件移走后精确复现 `host not found in upstream "lightsail_backend" in .../01-cloud.conf:4`
+- 单测：`TestExtractSharedBlocks` / `TestExtractSharedBlocksDirectives` / `TestStripTempPaths` / `TestRenderOwnsTempPaths` / `TestImportBringsAdoptedUpstreams` / `TestImportDoesNotDuplicateUpstreams`
+- `go vet ./src/core/ ./src/agent/`、`go test ./src/...` 全绿
+
+### 📌 约束（改生成器与导入时必须守）
+
+- 接管文件只能被「减负」：去 `default_server`、去 `*_temp_path`、去欢迎页；其余字节不动，改配置仍在原文件里改
+- 任何被站点引用的 http 级名字（upstream / map / geo / log_format / zone / cache_path）都要搬进 `00-shared.conf`，且不能与 site 文件里已有的重名
+- 写到 `/etc/lasitan`、装包、绑低端口一律走 `privilegedCommand()`，不要再直接 `exec.Command("nginx", ...)`
+
+---
+
 ## 待补
 
 - 【位置待指定】网络组数据是否要同步到 Master（多端一致），当前仅本地按指纹保存

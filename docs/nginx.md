@@ -103,6 +103,10 @@ Agent 侧（`agent/nginx.go` + `agent/acme.go`）：
 
 **报错要取真原因**：`nginx -t` 的输出是两行——第一行 `nginx: [emerg] <真原因> in <文件>:<行>`，最后一行恒为 `nginx: configuration file ... test failed`。所以 `agent/nginx.go` 的 `nginxReason()` 优先回传含 `[emerg]/[alert]/[error]` 的行（去掉 `nginx:` 前缀），`testConfig()` / `reloadOrStart()` 报 `nginx -t: <真原因>`；只取最后一行会把唯一有用的信息丢掉，用户只能看到无信息量的 `exit status 1`。
 
+**临时目录归自己**：主配置显式写 `client_body_temp_path` / `proxy_temp_path` / `fastcgi_temp_path` / `uwsgi_temp_path` / `scgi_temp_path` 到 `/etc/lasitan/nginx/tmp/*`，agent 在建树时先建好这些目录。发行版默认的 `/var/lib/nginx/...` 属于包管理器，nginx 启动时要 chown 给 worker 用户，agent 没 root 时必然失败。
+
+**权限前置**：安装软件包、写 `/etc/lasitan`、绑 80/443、chown 临时目录都需要 root。`ensurePrivilege()` 在协调一开始就判断：root 直接用；非 root 但有免密 `sudo -n` 就走 sudo（`agent/nginx_priv_unix.go`）；两者都不行直接报「需要 root 权限」，而不是让 apt 回 `exit status 100`、nginx 回 `chown ... not permitted` 这种看起来无关的现象。
+
 关闭/移除时 Agent 停止我们的实例、把目录改名为 `nginx.disabled`，不会 `rm` 掉现场；如果这台机器原本自带 nginx，还会把端口交回给系统服务（`systemctl start nginx` 等）。
 
 ## 5.1 接管机器上已有的 nginx
@@ -111,12 +115,13 @@ Agent 侧（`agent/nginx.go` + `agent/acme.go`）：
 
 1. **认出它**：`detectForeignConfig()` 在 `/etc/nginx`、`/usr/local/nginx/conf`、`/usr/local/etc/nginx`、`/opt/homebrew/etc/nginx` 等位置找 `nginx.conf`，命中即视为「机器自带」。`/etc/lasitan/nginx` 永远不在候选里，所以不会把自己当外人。
 2. **同步原有配置**：只收 nginx 真正加载的文件——`conf.d/*.conf`、`sites-enabled/*`（symlink 会解析去重）、`vhosts/*.conf`，外加主配置里**内联**的 `server{}` 块（`core.ExtractServerBlocks` 按大括号层级提取，`http{}` 之外的 `stream{}` 里的 `server` 不会被误抓）。`sites-available` 不算：那里面是没启用的站点，导进来等于替人打开。
-3. **原样保留**：复制到 `/etc/lasitan/nginx/imported/<序号>-<文件名>.conf`，字节不变，只做两件事——去掉 `listen` 上的 `default_server`（默认 server 归纳管配置，两份默认会让 `nginx -t` 直接拒绝整棵树），丢掉发行版自带的欢迎页（`default` + `server_name _`）。
-4. **让出端口**：`systemctl stop nginx` → `service nginx stop` → `rc-service nginx stop` → `/etc/init.d/nginx stop`，都不行就按 pid 文件发 SIGTERM。停不下来就报错，而不是假装成功。
-5. **一起加载**：生成的 `nginx.conf` 里多一行 `include /etc/lasitan/nginx/imported/*.conf;`，于是老站点继续对外服务，只是进程换成了纳管实例。
-6. **兜底**：万一接管来的文件和纳管站点真冲突（重名 upstream、语法错误），`nginx -t` 失败后会把 `imported/` 挪成 `imported.off` 再验一次：纳管站点照常生效，状态里写明哪几个文件没加载（`importError` + 每个文件的 `rejected`），不会让整张卡片没有 nginx。
-7. **记住谁被接管**：`/etc/lasitan/nginx/.adopted` 记下原配置目录，停用纳管时用它把系统 nginx 重新拉起来。
-8. **改完源文件再保存一次即可再同步**：`imported` 目录每次协调都会按源文件签名重写，源文件删掉则对应文件也被清掉。
+3. **原样保留**：复制到 `/etc/lasitan/nginx/imported/<序号>-<文件名>.conf`，字节不变，只做三件事——去掉 `listen` 上的 `default_server`（默认 server 归纳管配置，两份默认会让 `nginx -t` 直接拒绝整棵树），丢掉 `*_temp_path`（它指向发行版自己的 `/var/lib/nginx`，nginx 启动时要把它 chown 给 worker 用户，没权限就报 `chown(...) failed (1: Operation not permitted)` 整份拒绝；纳管主配置已把临时目录设在自己的树里），丢掉发行版自带的欢迎页（`default` + `server_name _`）。
+4. **把上游名一起搬过来**：老站点的 `proxy_pass http://lightsail_backend` 依赖 http 级的 `upstream` 块，而这些块常在主配置的 `http{}` 里内联（或落在别的 `*.conf`）。`imported/00-shared.conf` 汇总 `upstream` / `map` / `geo` 块与 `log_format`、`limit_*_zone`、`*_cache_path` 这些可被引用的 http 级定义，按名字去重（site 文件里已经定义的不会重复搬，重名 upstream 会整份拒绝），文件名以 `00-` 开头保证先于站点加载。缺了这一步 nginx 会报 `host not found in upstream "<名字>"`。
+5. **让出端口**：`systemctl stop nginx` → `service nginx stop` → `rc-service nginx stop` → `/etc/init.d/nginx stop`，都不行就按 pid 文件发 SIGTERM。停不下来就报错，而不是假装成功。
+6. **一起加载**：生成的 `nginx.conf` 里多一行 `include /etc/lasitan/nginx/imported/*.conf;`，于是老站点继续对外服务，只是进程换成了纳管实例。
+7. **按文件兜底**：万一某个接管文件真和纳管站点冲突（语法错误、遗留端口），`nginx -t` 失败后会**逐个**把 imported 里的文件挪走再验：挪掉哪个能过，就把哪个留在 `imported.off/`，其余原样放回。只牺牲真正有问题的那几个文件，状态里写明 `importError` 与每个文件的 `rejected`，不会因为一个坏文件让整台卡片没有 nginx。
+8. **记住谁被接管**：`/etc/lasitan/nginx/.adopted` 记下原配置目录，停用纳管时用它把系统 nginx 重新拉起来。
+9. **改完源文件再保存一次即可再同步**：`imported` 目录每次协调都会按源文件签名重写，源文件删掉则对应文件也被清掉。
 
 界面上体现为：安装列表里这种卡片带 `已有` 徽标（`status.foreignFrom`），已纳管的卡片也能再勾一次（=重新下发并重新同步）；卡片配置页在「网站列表」下面多一段只读的「原有配置」，列 `server_name`、端口、目标地址。
 

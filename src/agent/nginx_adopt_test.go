@@ -138,3 +138,107 @@ func TestImportForeignIntoEmptyRoot(t *testing.T) {
 		t.Fatalf("empty root produced %d sites / sig %q", len(sites), sig)
 	}
 }
+
+// An adopted vhost that proxies to a named upstream only loads if the upstream
+// block comes along. nginx.conf keeps those inline, and importing server blocks
+// alone produced `host not found in upstream "lightsail_backend"`.
+func TestImportBringsAdoptedUpstreams(t *testing.T) {
+	root := t.TempDir()
+	dest := filepath.Join(t.TempDir(), "imported")
+	write := func(rel, body string) {
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("nginx.conf", `http {
+    upstream lightsail_backend {
+        server 127.0.0.1:7000;
+    }
+    server {
+        listen 80 default_server;
+        server_name cloud.lasitan.com;
+        location / { proxy_pass http://lightsail_backend; }
+    }
+}`)
+	// A temp path in the adopted file points at /var/lib/nginx, which nginx tries
+	// to chown and fails on; it must not survive the import.
+	write("conf.d/cloud.conf", `server {
+    listen 443 ssl;
+    client_body_temp_path /var/lib/nginx/body;
+    server_name cloud.lasitan.com;
+    location / { proxy_pass http://lightsail_backend; }
+}`)
+
+	sites, _, err := importForeignInto(root, dest)
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	shared, err := os.ReadFile(filepath.Join(dest, sharedFileName))
+	if err != nil {
+		t.Fatalf("shared definitions not written: %v", err)
+	}
+	if !strings.Contains(string(shared), "upstream lightsail_backend") {
+		t.Fatalf("upstream lost: %s", shared)
+	}
+	if strings.Count(string(shared), "upstream lightsail_backend") != 1 {
+		t.Fatalf("upstream defined twice: %s", shared)
+	}
+	for _, s := range sites {
+		if s.Name == sharedFileName {
+			t.Fatal("shared file must not be listed as a site")
+		}
+		body, err := os.ReadFile(filepath.Join(dest, s.Name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(body), "/var/lib/nginx") {
+			t.Fatalf("%s still points at a distro temp path", s.Name)
+		}
+	}
+}
+
+// The same upstream already defined by an imported file must not be copied into
+// the shared file: nginx refuses duplicate upstream names.
+func TestImportDoesNotDuplicateUpstreams(t *testing.T) {
+	root := t.TempDir()
+	dest := filepath.Join(t.TempDir(), "imported")
+	write := func(rel, body string) {
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("nginx.conf", `http {
+    upstream api_backend {
+        server 127.0.0.1:8000;
+    }
+    server { listen 80; server_name a.example; }
+}`)
+	// This file already defines the upstream itself, so importing it plus the
+	// shared copy would define the name twice.
+	write("conf.d/api.conf", `upstream api_backend {
+    server 127.0.0.1:8000;
+}
+server {
+    listen 8081;
+    server_name api.example;
+    location / { proxy_pass http://api_backend; }
+}`)
+
+	if _, _, err := importForeignInto(root, dest); err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, sharedFileName)); err == nil {
+		body, _ := os.ReadFile(filepath.Join(dest, sharedFileName))
+		if strings.Contains(string(body), "api_backend") {
+			t.Fatalf("duplicate upstream copied into shared file: %s", body)
+		}
+	}
+}

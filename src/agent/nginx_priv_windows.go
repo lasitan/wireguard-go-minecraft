@@ -1,0 +1,24 @@
+//go:build windows
+
+package agent
+
+import (
+	"errors"
+	"os/exec"
+)
+
+// errNoPrivilege exists on Windows so the shared nginx code compiles; nginx is
+// not managed there in practice and there is no elevation step to take.
+var errNoPrivilege = errors.New("需要 root 权限")
+
+// isRoot on Windows: the agent runs as the installing user, so there is no
+// privilege drop to compensate for.
+func isRoot() bool { return true }
+
+// ensurePrivilege is a no-op on Windows.
+func ensurePrivilege() error { return nil }
+
+// privilegedCommand on Windows runs the command as-is.
+func privilegedCommand(name string, args ...string) (*exec.Cmd, error) {
+	return exec.Command(name, args...), nil
+}
