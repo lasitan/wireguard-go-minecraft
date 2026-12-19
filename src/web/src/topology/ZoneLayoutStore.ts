@@ -1,4 +1,11 @@
-import { readJson, removeKey, scopedKey, writeJson } from "../core/ScopedStorage";
+import {
+  fingerprintScopedKey,
+  migrateLegacyKey,
+  readJson,
+  removeKey,
+  scopedKey,
+  writeJson,
+} from "../core/ScopedStorage";
 
 /**
  * User-chosen rectangle for a subnet zone ("网络组" window). The drawn box is
@@ -32,6 +39,8 @@ export function clampZoneRect(r: ZoneRect): ZoneRect {
 
 function readAll(): ZoneRectMap {
   if (cache) return cache;
+  // One-time move from the fingerprint-scoped key onto the durable browser id.
+  migrateLegacyKey(fingerprintScopedKey(BASE, { origin: true }), storageKey());
   const raw = readJson<Record<string, unknown>>(storageKey());
   const out: ZoneRectMap = {};
   if (raw && typeof raw === "object") {

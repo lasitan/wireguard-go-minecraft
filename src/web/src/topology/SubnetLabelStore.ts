@@ -1,8 +1,8 @@
-import { migrateLegacyKey, readJson, scopedKey, writeJson } from "../core/ScopedStorage";
+import { fingerprintScopedKey, migrateLegacyKey, readJson, scopedKey, writeJson } from "../core/ScopedStorage";
 
 const BASE = "lasitan_subnet_labels";
 
-/** Per browser fingerprint + per Master origin. */
+/** Per browser id + per Master origin. */
 function storageKey(): string {
   return scopedKey(BASE, { origin: true });
 }
@@ -11,11 +11,16 @@ function legacyKey(): string {
   return `${BASE}:${window.location.origin}`;
 }
 
+function fpKey(): string {
+  return fingerprintScopedKey(BASE, { origin: true });
+}
+
 /** Display names for VPN subnet zones, keyed by prefix (e.g. "10.20.0.0/24"). */
 export type SubnetLabelMap = Record<string, string>;
 
 function readRaw(): SubnetLabelMap {
   migrateLegacyKey(legacyKey(), storageKey());
+  migrateLegacyKey(fpKey(), storageKey());
   const parsed = readJson<Record<string, unknown>>(storageKey());
   if (!parsed || typeof parsed !== "object") return {};
   const out: SubnetLabelMap = {};

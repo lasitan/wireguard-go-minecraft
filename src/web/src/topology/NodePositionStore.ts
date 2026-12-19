@@ -1,18 +1,22 @@
 import { VIEW } from "../core/constants";
 import type { Mesh } from "../core/models";
 import { state } from "../core/state";
-import { migrateLegacyKey, readJson, scopedKey, writeJson } from "../core/ScopedStorage";
+import { migrateLegacyKey, readJson, scopedKey, fingerprintScopedKey, writeJson } from "../core/ScopedStorage";
 
 const BASE = "lasitan_topo_pos";
 
-/** Per browser fingerprint + per Master origin: two admins keep their own layout. */
+/** Per browser id + per Master origin: each browser keeps its own layout. */
 function storageKey(): string {
   return scopedKey(BASE, { origin: true });
 }
 
-/** Pre-fingerprint key, migrated on first read. */
+/** Pre-browser-id keys, migrated on first read: fingerprint scope, then no scope. */
 function legacyKey(): string {
   return `${BASE}:${window.location.origin}`;
+}
+
+function fpKey(): string {
+  return fingerprintScopedKey(BASE, { origin: true });
 }
 
 type WorldPos = { x: number; y: number };
@@ -44,6 +48,7 @@ function toStored(p: WorldPos): StoredPos {
 
 function readRaw(): PosMap {
   migrateLegacyKey(legacyKey(), storageKey());
+  migrateLegacyKey(fpKey(), storageKey());
   const parsed = readJson<Record<string, unknown>>(storageKey());
   if (!parsed || typeof parsed !== "object") return {};
   const out: PosMap = {};

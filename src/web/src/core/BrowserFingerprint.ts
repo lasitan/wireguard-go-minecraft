@@ -9,6 +9,85 @@
  */
 
 const SALT_KEY = "lasitan_fp_salt";
+const ID_KEY = "lasitan_browser_id";
+
+function randomHex(bytes: number): string {
+  const buf = new Uint8Array(bytes);
+  try {
+    crypto.getRandomValues(buf);
+  } catch {
+    for (let i = 0; i < buf.length; i++) buf[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(buf, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+let cachedId: string | null = null;
+
+/**
+ * Durable per-browser id: the identity that layout (card anchors, zone
+ * rectangles, labels, window sizes) is actually stored under.
+ *
+ * It is random and lives in this browser's localStorage, so two browsers on one
+ * machine never share it, and it does not move when the fingerprint does. That
+ * matters because the fingerprint legitimately changes — a Chrome auto-update
+ * rewrites the User-Agent, a GPU driver update changes the WebGL renderer, plugging
+ * in a second monitor changes screen metrics — and every one of those used to
+ * discard the operator's whole arrangement.
+ */
+export function browserId(): string {
+  if (cachedId) return cachedId;
+  if (typeof window === "undefined") {
+    cachedId = "server";
+    return cachedId;
+  }
+  try {
+    const raw = localStorage.getItem(ID_KEY);
+    if (raw && /^[0-9a-f]{16,64}$/.test(raw)) {
+      cachedId = raw;
+      return raw;
+    }
+  } catch {
+    /* private mode / quota */
+  }
+  const id = randomHex(12);
+  try {
+    localStorage.setItem(ID_KEY, id);
+  } catch {
+    /* ignore */
+  }
+  cachedId = id;
+  return id;
+}
+
+/** Registry of browsers that logged in, so a layout can be traced to its browser. */
+const SEEN_BASE = "lasitan_browsers";
+
+/**
+ * Records the browser that just logged in. Called from the login path only:
+ * positions are already written per browser id, this keeps a readable trail
+ * (which browser, which screen, when) next to them.
+ */
+export function recordBrowserLogin(): void {
+  if (typeof window === "undefined") return;
+  let seen: Record<string, unknown> = {};
+  try {
+    const raw = localStorage.getItem(SEEN_BASE);
+    seen = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  } catch {
+    seen = {};
+  }
+  seen[browserId()] = {
+    at: new Date().toISOString(),
+    ua: window.navigator.userAgent || "",
+    screen: `${window.screen.width}x${window.screen.height}`,
+    fingerprint: browserFingerprint(),
+  };
+  try {
+    localStorage.setItem(SEEN_BASE, JSON.stringify(seen));
+  } catch {
+    /* ignore */
+  }
+}
 
 function readSalt(): string {
   try {

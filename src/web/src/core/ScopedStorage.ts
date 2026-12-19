@@ -1,13 +1,24 @@
-import { browserFingerprint } from "./BrowserFingerprint";
+import { browserFingerprint, browserId } from "./BrowserFingerprint";
 
 /**
  * Every piece of per-browser UI state lives under a key that carries the
- * browser fingerprint, so a second admin on the same Master gets their own
- * layout instead of overwriting the first one's.
+ * browser's durable id, so a second admin — or a second browser on the same
+ * machine — gets its own layout instead of overwriting the first one's, and the
+ * layout survives a User-Agent or GPU change that would move the fingerprint.
  *
  * `origin` is added for topology state, which only makes sense per Master.
  */
 export function scopedKey(base: string, opts: { origin?: boolean } = {}): string {
+  const id = browserId();
+  if (!opts.origin || typeof window === "undefined") return `${base}:${id}`;
+  return `${base}:${id}:${window.location.origin}`;
+}
+
+/**
+ * Pre-browser-id key (fingerprint scoped). Only used to move existing layouts
+ * onto the durable id once; nothing writes here any more.
+ */
+export function fingerprintScopedKey(base: string, opts: { origin?: boolean } = {}): string {
   const fp = browserFingerprint();
   if (!opts.origin || typeof window === "undefined") return `${base}:${fp}`;
   return `${base}:${fp}:${window.location.origin}`;

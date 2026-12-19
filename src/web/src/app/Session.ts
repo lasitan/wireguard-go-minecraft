@@ -3,6 +3,7 @@ import { GetMesh } from "../api/GetMesh";
 import { GetMeta } from "../api/GetMeta";
 import { Login as LoginApi } from "../api/Login";
 import { LoginWithPasskey as LoginWithPasskeyApi } from "../api/WebAuthn";
+import { recordBrowserLogin } from "../core/BrowserFingerprint";
 import { isCameraAnimating } from "../camera/CameraController";
 import { homeCam } from "../camera/CameraMath";
 import { MASTER_ID, TOKEN_KEY } from "../core/constants";
@@ -19,6 +20,9 @@ import { startVersionPoll, stopVersionPoll } from "./VersionCheck";
 async function acceptToken(token: string) {
   state.token = token;
   localStorage.setItem(TOKEN_KEY, state.token);
+  // Layout belongs to this browser (durable id, not the drifting fingerprint);
+  // record it so a saved arrangement can be traced back to the browser that made it.
+  recordBrowserLogin();
   await refresh();
   startPoll();
 }

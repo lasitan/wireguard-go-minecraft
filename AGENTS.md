@@ -40,7 +40,7 @@ cd src\web
 
 - 规范正文：`docs/ui-design.md`
 - Cursor 规则：`.cursor/rules/ui-design.mdc`（栅格 4pt、字体 13/400、圆角 6/10/12、双层阴影、只有标题栏可拖、8px 边框缩放、只动画 `transform`/`opacity`、尊重 `prefers-reduced-motion`）
-- 持久化一律走 `core/ScopedStorage.ts` 的 `(浏览器指纹[, origin])` 命名空间，禁止直接写 `localStorage` 裸键
+- 持久化一律走 `core/ScopedStorage.ts` 的 `(浏览器独立标识[, origin])` 命名空间（标识是 localStorage 里的随机 `lasitan_browser_id`，指纹只做记录），禁止直接写 `localStorage` 裸键
 
 ## 4. 架构速查
 

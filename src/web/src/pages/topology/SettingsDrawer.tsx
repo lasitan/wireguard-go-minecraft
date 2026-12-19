@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { MASTER_ID } from "../../core/constants";
-import { migrateLegacyKey, scopedKey } from "../../core/ScopedStorage";
+import { fingerprintScopedKey, migrateLegacyKey, scopedKey } from "../../core/ScopedStorage";
 import { state } from "../../core/state";
 import { ResolveIpConflicts } from "../../topology/ResolveIpConflicts";
 import { goHome, focusTarget } from "../../app/FocusNav";
@@ -14,13 +14,14 @@ const MIN_H = 280;
 
 type DrawerSize = { w: number; h: number };
 
-/** Per browser fingerprint: each admin keeps their own drawer size. */
+/** Per browser id: each browser keeps its own drawer size. */
 function sizeKey(): string {
   return scopedKey(SIZE_BASE);
 }
 
 function loadSize(): DrawerSize {
   migrateLegacyKey(SIZE_BASE, sizeKey());
+  migrateLegacyKey(fingerprintScopedKey(SIZE_BASE), sizeKey());
   let raw: string | null = null;
   try {
     raw = localStorage.getItem(sizeKey());
