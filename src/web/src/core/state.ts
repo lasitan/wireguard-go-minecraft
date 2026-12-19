@@ -11,6 +11,9 @@ export type AppState = {
   version: VersionInfo | null;
   selectedId: string | null;
   drawerOpen: boolean;
+  /** Nginx panel visibility. Exclusive with the control plane drawer: the two
+   * occupy the same space, so opening one closes the other. */
+  nginxOpen: boolean;
   contentSwap: boolean;
   err: string;
   pollTimer: number | null;
@@ -46,6 +49,7 @@ export const state: AppState = {
   version: null,
   selectedId: null,
   drawerOpen: false,
+  nginxOpen: false,
   contentSwap: false,
   err: "",
   pollTimer: null,

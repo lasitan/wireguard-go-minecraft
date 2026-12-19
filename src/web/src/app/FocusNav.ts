@@ -13,6 +13,12 @@ function pointForSelection(id: string): { x: number; y: number } {
 }
 
 export async function focusTarget(id: string) {
+  // The nginx panel owns the same corner of the screen; opening the control
+  // plane for a card closes it instead of stacking the two.
+  if (state.nginxOpen) {
+    state.nginxOpen = false;
+    notify();
+  }
   if (state.selectedId === id && state.drawerOpen && !isCameraAnimating()) return;
   const gen = ++focusGen;
   if (drawerTimer) {

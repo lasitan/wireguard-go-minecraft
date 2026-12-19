@@ -101,6 +101,8 @@ font-family: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", syste
 4. **最小尺寸**：到边界后停止响应，不得出现负宽高或翻转。
 5. **拖动/缩放中**：不触发点击、不触发重命名、不触发画布平移（`stopPropagation` + `preventDefault`）。
 6. **持久化**：位置与尺寸按「浏览器指纹」隔离保存，不同浏览器/管理员互不覆盖（见 `core/BrowserFingerprint.ts`）。
+7. **同一角落只放一个面板**：Nginx 面板与主控管理抽屉互斥，打开一个就关掉另一个（`state.nginxOpen` 与 `state.drawerOpen`）。
+8. **点空白才关，点卡片只换内容**：抽屉遮罩上的点击不能一律当成关闭。先临时关掉遮罩命中、`elementFromPoint` 找指针下的 `[data-id]`，命中卡片就 `focusTarget(id)` 在面板内换内容，没命中才回首页。判断依据只能是「点到了什么」，不能只看遮罩被点到。
 
 ---
 

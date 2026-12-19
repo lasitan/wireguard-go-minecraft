@@ -1,5 +1,5 @@
-import { useState } from "react";
 import { MASTER_ID } from "../../core/constants";
+import { notify, state } from "../../core/state";
 import { focusTarget, goHome } from "../../app/FocusNav";
 import { NginxTreePanel } from "./NginxTreePanel";
 import "./bottomDock.css";
@@ -16,8 +16,21 @@ type DockItem = {
   icon: "home" | "nginx" | "master" | "grid";
 };
 
+/** Nginx and the control plane share the same corner: never both. */
+function openNginx() {
+  const next = !state.nginxOpen;
+  state.nginxOpen = next;
+  if (next && state.drawerOpen) void goHome();
+  notify();
+}
+
+function closeNginx() {
+  state.nginxOpen = false;
+  notify();
+}
+
 export function BottomDock() {
-  const [nginxOpen, setNginxOpen] = useState(false);
+  const nginxOpen = state.nginxOpen;
 
   const items: DockItem[] = [
     {
@@ -25,7 +38,7 @@ export function BottomDock() {
       label: "拓扑",
       icon: "home",
       onClick: () => {
-        setNginxOpen(false);
+        closeNginx();
         void goHome();
       },
     },
@@ -33,14 +46,14 @@ export function BottomDock() {
       id: "nginx",
       label: "Nginx",
       icon: "nginx",
-      onClick: () => setNginxOpen((v) => !v),
+      onClick: openNginx,
     },
     {
       id: "master",
       label: "Master",
       icon: "master",
       onClick: () => {
-        setNginxOpen(false);
+        closeNginx();
         void focusTarget(MASTER_ID);
       },
     },
@@ -55,7 +68,7 @@ export function BottomDock() {
 
   return (
     <>
-      {nginxOpen ? <NginxTreePanel onClose={() => setNginxOpen(false)} /> : null}
+      {nginxOpen ? <NginxTreePanel onClose={closeNginx} /> : null}
       <nav className="bottom-dock" aria-label="快捷栏">
         <div className="bottom-dock-glass">
           {items.map((item) => (
