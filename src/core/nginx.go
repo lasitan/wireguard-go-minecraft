@@ -245,10 +245,16 @@ func ValidateNginxConfig(cfg *NginxConfig) error {
 			return fmt.Errorf("site %s: at least one listen port required", s.ID)
 		}
 		sawTLS := false
+		ports := map[int]bool{}
 		for _, l := range s.Listens {
 			if l.Port < 1 || l.Port > 65535 {
 				return fmt.Errorf("site %s: bad port %d", s.ID, l.Port)
 			}
+			// nginx refuses a second listen on the same port inside one server.
+			if ports[l.Port] {
+				return fmt.Errorf("site %s: port %d listed twice", s.ID, l.Port)
+			}
+			ports[l.Port] = true
 			if l.TLS {
 				sawTLS = true
 			}
@@ -275,11 +281,18 @@ func ValidateNginxConfig(cfg *NginxConfig) error {
 		if err := validateHTTP(s.HTTP); err != nil {
 			return fmt.Errorf("site %s: %w", s.ID, err)
 		}
+		locs := map[string]bool{}
 		for j := range s.Locations {
 			loc := &s.Locations[j]
 			if !rePath.MatchString(sanitize(loc.Path, 255)) {
 				return fmt.Errorf("site %s location %s: invalid path %q", s.ID, loc.ID, loc.Path)
 			}
+			// Two locations with the same match+path make nginx refuse the file.
+			key := strings.ToLower(strings.TrimSpace(loc.Match)) + " " + sanitize(loc.Path, 255)
+			if locs[key] {
+				return fmt.Errorf("site %s location %s: duplicate location %q", s.ID, loc.ID, loc.Path)
+			}
+			locs[key] = true
 			switch strings.ToLower(loc.Kind) {
 			case "", "proxy", "grpc":
 				if !reTarget.MatchString(sanitize(loc.Target, 255)) {
@@ -590,24 +603,27 @@ http {
     include ` + NginxSitesDir + `/*.conf;
     # vhosts adopted from this machine's own nginx; served unchanged
     include ` + NginxImportedDir + `/*.conf;
-}
 `)
 	if acme {
 		// Catch-all on :80 so HTTP-01 works before (and independent of) any
 		// site: the ACME client drops tokens under NginxAcmeWebroot.
+		// It must stay inside `http`: a bare `server` at the top level is
+		// refused by nginx (`"server" directive is not allowed here`), which
+		// took the whole card down whenever ACME was on.
 		b.WriteString(`
-# ACME HTTP-01 catch-all (built-in certificate renewal)
-server {
-    listen 80 default_server;
-    server_name _;
-    location ^~ /.well-known/acme-challenge/ {
-        root ` + NginxAcmeWebroot + `;
-        default_type text/plain;
+    # ACME HTTP-01 catch-all (built-in certificate renewal)
+    server {
+        listen 80 default_server;
+        server_name _;
+        location ^~ /.well-known/acme-challenge/ {
+            root ` + NginxAcmeWebroot + `;
+            default_type text/plain;
+        }
+        location / { return 404; }
     }
-    location / { return 404; }
-}
 `)
 	}
+	b.WriteString("}\n")
 	return b.String()
 }
 
@@ -687,7 +703,6 @@ func writeLocation(b *strings.Builder, loc NginxLocation, site NginxSite) {
 	if loc.HTTP != nil {
 		http = *loc.HTTP
 	}
-	writeHTTPBlock(b, http, "        ", true)
 
 	ws := site.WS
 	if loc.WS != nil {
@@ -697,7 +712,23 @@ func writeLocation(b *strings.Builder, loc NginxLocation, site NginxSite) {
 	if loc.GRPC != nil {
 		grpc = *loc.GRPC
 	}
-	switch strings.ToLower(loc.Kind) {
+	kind := strings.ToLower(loc.Kind)
+	// WS read/send timeouts are the very same nginx directives as the HTTP
+	// ones (`proxy_read_timeout` / `proxy_send_timeout`). Emitting both in one
+	// block makes nginx refuse the whole file with
+	// `"proxy_read_timeout" directive is duplicate`, so the WS value wins and
+	// each directive is written once.
+	if (kind == "" || kind == "proxy") && ws.Enabled {
+		if strings.TrimSpace(ws.ReadTimeout) != "" {
+			http.ProxyReadTimeout = ws.ReadTimeout
+		}
+		if strings.TrimSpace(ws.SendTimeout) != "" {
+			http.ProxySendTimeout = ws.SendTimeout
+		}
+	}
+	writeHTTPBlock(b, http, "        ", true)
+
+	switch kind {
 	case "static":
 		b.WriteString("        root " + sanitize(loc.Root, 255) + ";\n")
 		b.WriteString("        try_files $uri $uri/ =404;\n")
@@ -729,8 +760,6 @@ func writeLocation(b *strings.Builder, loc NginxLocation, site NginxSite) {
 			if strings.EqualFold(sanitize(ws.Compression, 8), "on") {
 				b.WriteString("        proxy_set_header Sec-WebSocket-Extensions $http_sec_websocket_extensions;\n")
 			}
-			writeTimeout(b, "        ", "proxy_read_timeout", ws.ReadTimeout)
-			writeTimeout(b, "        ", "proxy_send_timeout", ws.SendTimeout)
 		}
 	}
 	b.WriteString("    }\n")

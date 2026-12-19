@@ -33,6 +33,12 @@ nginx 不是全局配置，而是**每张卡片各一份**：
 
 > nginx 自身不能压缩 WebSocket 载荷（permessage-deflate 是端到端的）；`ws.compression=on` 的语义是「透传客户端的扩展协商」，交给后端决定。
 
+**超时合并**：WS 的 `readTimeout / sendTimeout` 与 HTTP 的 `proxyReadTimeout / proxySendTimeout` 落到 nginx 是**同一组指令**，同一个 `location` 里只能出现一次。生成器先合并再写：WS 开启时以 WS 值为准，只输出一行 `proxy_read_timeout` / `proxy_send_timeout`。重复写会被 nginx 判为 `directive is duplicate`，整份配置直接拒收，卡片上的所有站点一起下线。
+
+**结构约束**：`server` 只能出现在 `http {}` 内。主配置的 `include`、ACME 兜底站点都必须写在 `http` 的闭合花括号之前；写到外面会得到 `"server" directive is not allowed here`，同样是整份拒收。
+
+**校验前置**：`ValidateNginxConfig` 会先拒绝「同一站点端口重复」与「同一 `match+path` 重复 `location`」，这两类错误 nginx 也整份拒收，提前在 Master 侧报清楚比等卡片回 `nginx -t` 失败更好定位。
+
 ## 4. 证书：内置 ACME，证书库只读
 
 证书库**不再接受手工粘贴**，只有两条操作：**下载**（zip）和**删除**。证书来自卡片自己的内置 ACME 客户端。
@@ -94,6 +100,8 @@ Agent 侧（`agent/nginx.go` + `agent/acme.go`）：
 6. `Hash` 相同、进程在跑、且本轮没有新证书时跳过全部写盘。
 
 **失败策略**：nginx 的任何错误只写进 `NginxStatus.error`，**不**让 WireGuard 的 revision 应用失败。坏站点不能把隧道拖下水。
+
+**报错要取真原因**：`nginx -t` 的输出是两行——第一行 `nginx: [emerg] <真原因> in <文件>:<行>`，最后一行恒为 `nginx: configuration file ... test failed`。所以 `agent/nginx.go` 的 `nginxReason()` 优先回传含 `[emerg]/[alert]/[error]` 的行（去掉 `nginx:` 前缀），`testConfig()` / `reloadOrStart()` 报 `nginx -t: <真原因>`；只取最后一行会把唯一有用的信息丢掉，用户只能看到无信息量的 `exit status 1`。
 
 关闭/移除时 Agent 停止我们的实例、把目录改名为 `nginx.disabled`，不会 `rm` 掉现场；如果这台机器原本自带 nginx，还会把端口交回给系统服务（`systemctl start nginx` 等）。
 

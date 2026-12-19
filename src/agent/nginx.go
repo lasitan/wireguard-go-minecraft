@@ -357,10 +357,33 @@ func lastLine(s string) string {
 	return s
 }
 
+// nginxReason picks the line that actually says what broke. `nginx -t` prints
+// `nginx: [emerg] <reason>` followed by the useless
+// `nginx: configuration file ... test failed`, so taking the last line hides the
+// only thing worth reporting.
+func nginxReason(out string) string {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	for _, ln := range lines {
+		if strings.Contains(ln, "[emerg]") || strings.Contains(ln, "[alert]") {
+			return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ln), "nginx:"))
+		}
+	}
+	for _, ln := range lines {
+		ln = strings.TrimSpace(ln)
+		if ln != "" && !strings.Contains(ln, "test failed") && !strings.Contains(ln, "[warn]") {
+			return strings.TrimPrefix(ln, "nginx: ")
+		}
+	}
+	if s := lastLine(out); s != "" {
+		return s
+	}
+	return "no output"
+}
+
 func testConfig() error {
 	out, err := exec.Command("nginx", "-t", "-c", core.NginxConf).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("nginx -t: %v: %s", err, lastLine(string(out)))
+		return fmt.Errorf("nginx -t: %s", nginxReason(string(out)))
 	}
 	return nil
 }
@@ -371,7 +394,7 @@ func reloadOrStart(running bool) error {
 		// Plain start: nginx forks into the background using our pid file.
 		out, err := exec.Command("nginx", "-c", core.NginxConf).CombinedOutput()
 		if err != nil {
-			return fmt.Errorf("nginx start: %v: %s", err, lastLine(string(out)))
+			return fmt.Errorf("nginx start: %s", nginxReason(string(out)))
 		}
 		time.Sleep(150 * time.Millisecond)
 		if !pidRunning() {
@@ -381,7 +404,7 @@ func reloadOrStart(running bool) error {
 	}
 	out, err := exec.Command("nginx", arg, "reload", "-c", core.NginxConf).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("nginx reload: %v: %s", err, lastLine(string(out)))
+		return fmt.Errorf("nginx reload: %s", nginxReason(string(out)))
 	}
 	return nil
 }

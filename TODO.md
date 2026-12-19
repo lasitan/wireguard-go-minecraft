@@ -273,6 +273,40 @@
 
 ---
 
+## 修复安装 nginx 报 `nginx -t` 失败（2026-12-19，v2.21.3）
+
+### ✅ 现象
+
+纳管时报 `nginx -t: exit status 1: nginx: configuration file /etc/lasitan/nginx/nginx.conf test failed`，拿不到真正的 `[emerg]` 原因。
+
+### ✅ 根因（两处，都让 nginx 整份拒收）
+
+1. **ACME 兜底块落在 `http` 之外**：`renderNginxMain` 先写完 `http { ... }` 的闭合花括号，再把 `listen 80 default_server` 的 ACME 站点追加在后面。`server` 不允许出现在顶层，nginx 报 `"server" directive is not allowed here` —— 只要 ACME 开着，这份主配置就一定过不了 `nginx -t`，卡片整张装不上。
+2. **同一 `location` 里 `proxy_read_timeout` 写了两遍**：`writeHTTPBlock` 写了站点级超时，WS 分支又写一遍 WS 的读写超时，nginx 报 `"proxy_read_timeout" directive is duplicate`。
+
+另外报错链路本身也在掩埋原因：`testConfig()` 用 `lastLine()` 取最后一行，而 `nginx -t` 的最后一行恒定是 `... test failed`，唯一的 `[emerg]` 行正好被丢掉，用户只看到无信息量的 `exit status 1`。
+
+### ✅ 修法
+
+- `core/nginx.go`：ACME 兜底 `server` 移进 `http` 块内（缩进对齐）；`writeLocation` 先把 WS 的读写超时合并进 HTTP 超时字段再只调一次 `writeHTTPBlock`，WS 值优先，指令只写一次
+- `core/nginx.go`：`ValidateNginxConfig` 新增两条前置拒绝——同一站点端口重复、同一 `match+path` 重复 `location`（nginx 同样整份拒收）
+- `agent/nginx.go`：新增 `nginxReason()`，优先回传含 `[emerg]/[alert]/[error]` 的行并去掉 `nginx:` 前缀；`testConfig()`、`reloadOrStart()` 改用 `nginx -t: <真原因>`，不再是 `exit status 1`
+
+### ✅ 验证（云主机 Ubuntu 22.04 + 真实 nginx/1.18.0）
+
+- 修复前：`plain/auto/lib` 三例全部 `[emerg] "server" directive is not allowed here`（ACME 开启时）；关掉 ACME 后 `plain` 变成 `"proxy_read_timeout" directive is duplicate`
+- 修复后：三例全部 `syntax is ok`；`plain` 只余非 root 绑 80 端口的权限告警，与配置无关
+- 同一份 `http` 里放 `server` 与放外面做对照：放外面必报 `"server" directive is not allowed here`，放里面通过
+- 单测：`TestRenderAcmeCatchAllInsideHTTP`（兜底块在 `http` 内且 `:80 default_server` 只出现一次）、`TestRenderWSAndHTTPTimeoutsDoNotDuplicate`（同一 `location` 内两个超时指令各一次且 WS 值胜出）、`TestValidateRejectsDuplicateListenAndLocation`、`TestNginxReason*`（三类 `nginx -t` 输出）
+
+### 📌 约束（改生成器时必须守）
+
+- `server` 只能在 `http {}` 内；往主配置追加站点/兜底块前，先确认没写穿 `http` 的闭合花括号
+- `proxy_read_timeout` / `proxy_send_timeout` 在同一个 `location` 只能出现一次，WS 超时与 HTTP 超时是同一组指令，必须合并后写一次
+- `nginx -t` 的真原因在第一行不在最后一行，解析输出不要只取 `lastLine`
+
+---
+
 ## 待补
 
 - 【位置待指定】网络组数据是否要同步到 Master（多端一致），当前仅本地按指纹保存

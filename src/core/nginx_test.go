@@ -169,3 +169,68 @@ func TestRenderAutoTLSRejectsWildcardAndMissingPolicy(t *testing.T) {
 		t.Fatal("expected missing-ACME error")
 	}
 }
+
+// The WS read/send timeouts are the same directives as the HTTP ones. When both
+// are set, nginx refuses the whole file with
+// `"proxy_read_timeout" directive is duplicate`, which is exactly the failure an
+// operator cannot diagnose from `nginx -t` output alone.
+func TestRenderWSAndHTTPTimeoutsDoNotDuplicate(t *testing.T) {
+	s := baseSite()
+	s.WS = NginxWS{Enabled: true, ReadTimeout: "80s", SendTimeout: "90s"}
+	s.HTTP = NginxHTTP{ProxyReadTimeout: "60s", ProxySendTimeout: "61s"}
+	out, err := RenderNginx(&NginxConfig{Enabled: true, Sites: []NginxSite{s}}, nil, nil, "m")
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	site := out.Files[NginxSitesDir+"/s1.conf"]
+	loc := site[strings.Index(site, "location / {"):]
+	loc = loc[:strings.Index(loc, "\n    }")]
+	if n := strings.Count(loc, "proxy_read_timeout"); n != 1 {
+		t.Fatalf("proxy_read_timeout written %d times in one location\n%s", n, loc)
+	}
+	if n := strings.Count(loc, "proxy_send_timeout"); n != 1 {
+		t.Fatalf("proxy_send_timeout written %d times in one location\n%s", n, loc)
+	}
+	// The WS value wins: it is the one that describes the upgrade traffic.
+	if !strings.Contains(loc, "proxy_read_timeout 80s;") || !strings.Contains(loc, "proxy_send_timeout 90s;") {
+		t.Fatalf("ws timeouts must win over the site HTTP ones\n%s", loc)
+	}
+}
+
+// The ACME catch-all has to live inside `http`; a top-level `server` makes
+// nginx refuse the whole config ("server" directive is not allowed here).
+func TestRenderAcmeCatchAllInsideHTTP(t *testing.T) {
+	s := baseSite()
+	out, err := RenderNginx(&NginxConfig{Enabled: true, Sites: []NginxSite{s}},
+		nil, &NginxAcme{Enabled: true, Email: "a@b.c"}, "m")
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	main := out.Files[NginxConf]
+	if strings.Count(main, "default_server") != 1 {
+		t.Fatalf("expected exactly one ACME catch-all\n%s", main)
+	}
+	// Everything after the last closing brace at column 0 is outside http.
+	tail := main[strings.LastIndex(main, "\n}"):]
+	if strings.Contains(tail, "server {") {
+		t.Fatalf("ACME catch-all rendered outside the http block\n%s", main)
+	}
+	if strings.Count(main, "listen 80 default_server;") != 1 {
+		t.Fatalf("ACME catch-all must listen on :80 once\n%s", main)
+	}
+}
+
+// Two locations with the same match+path, or one port twice, are refused by
+// nginx as a whole file; catch them before they reach the card.
+func TestValidateRejectsDuplicateListenAndLocation(t *testing.T) {
+	s := baseSite()
+	s.Listens = []NginxListen{{Port: 80}, {Port: 80, TLS: false}}
+	if err := ValidateNginxConfig(&NginxConfig{Enabled: true, Sites: []NginxSite{s}}); err == nil {
+		t.Fatal("expected duplicate port rejection")
+	}
+	s = baseSite()
+	s.Locations = append(s.Locations, NginxLocation{ID: "l3", Path: "/", Kind: "proxy", Target: "127.0.0.1:8081"})
+	if err := ValidateNginxConfig(&NginxConfig{Enabled: true, Sites: []NginxSite{s}}); err == nil {
+		t.Fatal("expected duplicate location rejection")
+	}
+}
