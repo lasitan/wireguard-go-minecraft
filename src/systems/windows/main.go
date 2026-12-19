@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.zx2c4.com/wireguard/src/core"
 
@@ -212,17 +213,21 @@ func Main() {
 	}
 
 	close(agentStop)
-	_ = tcpBind.Close()
-	if gateway != nil {
-		gateway.Close(dev)
+	if !core.RunWithTimeout(5*time.Second, func() {
+		_ = tcpBind.Close()
+		if gateway != nil {
+			gateway.Close(dev)
+		}
+		fwdMu.Lock()
+		if fwd != nil {
+			fwd.Close()
+		}
+		fwdMu.Unlock()
+		_ = uapi.Close()
+		dev.Close()
+	}) {
+		logger.Verbosef("Shutdown timed out, exiting anyway")
 	}
-	fwdMu.Lock()
-	if fwd != nil {
-		fwd.Close()
-	}
-	fwdMu.Unlock()
-	_ = uapi.Close()
-	dev.Close()
 
 	logger.Verbosef("Shutting down")
 }

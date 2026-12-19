@@ -29,8 +29,12 @@ type applier struct {
 	applied    *core.DesiredConfig // last applied revision; basis for hot diffs
 	// newestRev is the highest revision offered since the last resetSession;
 	// anything older is stale and must never roll the node back.
-	newestRev  int
-	udpMode    bool // currently applied bind mode (false = TCP camouflage)
+	newestRev int
+	udpMode   bool // currently applied bind mode (false = TCP camouflage)
+	// quiesced is set while an upgrade is in flight: every tunnel is torn down,
+	// the listen port is released, and config pushes are parked until the new
+	// binary takes over.
+	quiesced   bool
 	pollEvery  time.Duration
 	masterHost string // where "@master:PORT" relay endpoints point
 
@@ -113,6 +117,12 @@ func (a *applier) apply(desired *core.DesiredConfig) error {
 		return nil
 	}
 	a.newestRev = desired.Revision
+	if a.quiesced {
+		// An upgrade owns the node right now; applying would rebind the port and
+		// put traffic back on it. The restarted agent applies this revision.
+		fmt.Fprintf(os.Stderr, "lasitan-cluster: upgrade in progress, parking mesh revision %d\n", desired.Revision)
+		return nil
+	}
 	if desired.Revision == a.appliedRev {
 		return nil
 	}
@@ -173,4 +183,69 @@ func (a *applier) apply(desired *core.DesiredConfig) error {
 	fmt.Fprintf(os.Stderr, "lasitan-cluster: applied mesh revision %d (node %s, %s, %d peers, %d forwards)\n",
 		a.appliedRev, desired.NodeID, desired.Role, len(desired.Peers), len(desired.Forwards))
 	return nil
+}
+
+// quiesceGrace is how long the node stays disconnected for an upgrade before it
+// brings the mesh back by itself, so a failed upgrade never leaves it dark.
+const quiesceGrace = 3 * time.Minute
+
+// quiesce disconnects everything this node carries and releases the listen
+// port, so the updater can swap the binary and the new process can bind again
+// even while traffic was in flight. The mesh returns on its own: either the
+// restarted agent applies the Master's revision, or resume fires the grace
+// timer when the upgrade did not happen.
+func (a *applier) quiesce(reason string) {
+	a.mu.Lock()
+	if a.quiesced {
+		a.mu.Unlock()
+		return
+	}
+	a.quiesced = true
+	dev := a.dev
+	a.mu.Unlock()
+
+	if dev != nil {
+		if err := dev.Down(); err != nil {
+			fmt.Fprintf(os.Stderr, "lasitan-cluster: disconnect tunnels: %v\n", err)
+		}
+	}
+	if a.fwdPtr != nil {
+		a.fwdMu.Lock()
+		fwd := *a.fwdPtr
+		a.fwdMu.Unlock()
+		if fwd != nil {
+			if err := fwd.Reconcile(nil); err != nil {
+				fmt.Fprintf(os.Stderr, "lasitan-cluster: stop port forwards: %v\n", err)
+			}
+		}
+	}
+	fmt.Fprintf(os.Stderr, "lasitan-cluster: %s — 已断开全部隧道\n", reason)
+	time.AfterFunc(quiesceGrace, func() { a.resume("升级未在预期时间内完成") })
+}
+
+// resume undoes quiesce and re-applies the last revision.
+func (a *applier) resume(reason string) {
+	a.mu.Lock()
+	if !a.quiesced {
+		a.mu.Unlock()
+		return
+	}
+	a.quiesced = false
+	dev := a.dev
+	applied := a.applied
+	a.appliedRev = -1 // force a full re-apply instead of a hot diff
+	a.mu.Unlock()
+
+	if dev != nil {
+		if err := dev.Up(); err != nil {
+			fmt.Fprintf(os.Stderr, "lasitan-cluster: restore device: %v\n", err)
+		}
+	}
+	if applied != nil {
+		if err := a.apply(applied); err != nil {
+			fmt.Fprintf(os.Stderr, "lasitan-cluster: restore mesh: %v\n", err)
+			return
+		}
+	}
+	fmt.Fprintf(os.Stderr, "lasitan-cluster: %s — 已恢复隧道\n", reason)
 }

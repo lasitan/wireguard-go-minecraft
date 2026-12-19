@@ -91,7 +91,16 @@ cd src\web; .\node_modules\.bin\tsc.cmd --noEmit -p tsconfig.json; .\node_module
 - `src/test/update/pkgsource_test.go`：主控包优先、失败回落 GitHub、本地包目录直装、损坏缓存被拒、路径穿越被拦
 - `src/test/core/wire/update_test.go`：`PkgURL` 往返、旧解码器忽略尾字段
 
-## 7. 已知限制
+## 7. 升级前断流，升级后自恢复
+
+卡片收到 `TypeUpdate` 并 ack 之后，agent 立刻 `quiesce()`：`device.Down()` 关掉监听端口与全部 peer，端口转发 `Reconcile(nil)` 停掉所有监听。原因是升级要「换二进制 + 重启服务」，只要端口上还有流量在飞，旧进程的 close 可能拖住重启、新进程又抢不到端口，升级就报失败。
+
+- 恢复不写任何额外状态：新进程照常建 device、绑端口、连主控，主控推当前 revision，`appliedRev` 从 -1 开始，自然全量重建 peer 与转发
+- 升级失败也不会一直断网：`quiesce` 起了一个 3 分钟的兜底定时器（`quiesceGrace`），进程还活着就 `resume()`，重新 `Up()` 并把最后一份配置整体重放（`appliedRev` 置 -1 强制全量而不是热 diff）
+- 升级期间收到的 `ConfigPush` 只更新 `newestRev`，不落地：否则会把刚断开的端口又绑回去，等于没断
+- 退出路径加了硬上限：`core.RunWithTimeout(5s, ...)` 包住 teardown（systemd 的 `TimeoutStopSec`、Windows SCM 的 30s 都不该被一个卡住的 socket close 拖爆）
+
+## 8. 已知限制
 
 - 代下地址由**浏览器访问母卡时的 host**推导（含 `X-Forwarded-Proto/Host`）。如果管理面走域名、卡片却只能走内网 IP，代下会失败并自动回落 GitHub
 - 票据只放在 updater 的命令行参数里（同机 root 可见）；它只允许下载该 release 的资产，30 分钟过期，且不能横向扩展

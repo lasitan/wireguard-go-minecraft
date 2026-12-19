@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.zx2c4.com/wireguard/src/core"
 
@@ -40,6 +41,10 @@ const (
 	ENV_WG_TUN_FD             = "WG_TUN_FD"
 	ENV_WG_UAPI_FD            = "WG_UAPI_FD"
 	ENV_WG_PROCESS_FOREGROUND = "WG_PROCESS_FOREGROUND"
+
+	// shutdownGrace bounds teardown so a restart during active traffic cannot
+	// hang waiting for a socket to drain.
+	shutdownGrace = 5 * time.Second
 )
 
 // VersionText is printed by `lasitan-cluster --version`.
@@ -318,17 +323,23 @@ func Main() {
 	}
 
 	close(agentStop)
-	_ = tcpBind.Close()
-	if gateway != nil {
-		gateway.Close(dev)
+	// A socket close blocked by traffic in flight must not hold the process past
+	// a service restart: the new binary needs the port back.
+	if !core.RunWithTimeout(shutdownGrace, func() {
+		_ = tcpBind.Close()
+		if gateway != nil {
+			gateway.Close(dev)
+		}
+		fwdMu.Lock()
+		if fwd != nil {
+			fwd.Close()
+		}
+		fwdMu.Unlock()
+		_ = uapi.Close()
+		dev.Close()
+	}) {
+		logger.Verbosef("Shutdown timed out after %s, exiting anyway", shutdownGrace)
 	}
-	fwdMu.Lock()
-	if fwd != nil {
-		fwd.Close()
-	}
-	fwdMu.Unlock()
-	_ = uapi.Close()
-	dev.Close()
 
 	logger.Verbosef("Shutting down")
 	os.Exit(0)

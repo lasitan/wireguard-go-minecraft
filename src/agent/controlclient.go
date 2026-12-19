@@ -168,6 +168,11 @@ func (c *wsClient) session(ctx context.Context, transport string, dial dialFunc)
 			if err := c.write(sctx, l, wire.TypeUpdateAck, ack.Marshal()); err != nil {
 				return true, err
 			}
+			if ack.OK {
+				// The updater restarts the service; drop every tunnel and the
+				// listen port first so traffic in flight cannot fail the swap.
+				c.ap.quiesce("master requested update")
+			}
 		case wire.TypeError:
 			var em wire.ErrorMsg
 			_ = em.Unmarshal(f.Payload)

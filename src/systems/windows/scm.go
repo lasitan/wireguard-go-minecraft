@@ -169,17 +169,23 @@ loop:
 
 	changes <- svc.Status{State: svc.StopPending}
 	close(agentStop)
-	_ = tcpBind.Close()
-	if gateway != nil {
-		gateway.Close(dev)
+	// SCM gives a service 30s to stop; a close blocked by traffic in flight
+	// would blow that budget and fail the upgrade, so bound the teardown.
+	if !core.RunWithTimeout(5*time.Second, func() {
+		_ = tcpBind.Close()
+		if gateway != nil {
+			gateway.Close(dev)
+		}
+		fwdMu.Lock()
+		if fwd != nil {
+			fwd.Close()
+		}
+		fwdMu.Unlock()
+		_ = uapi.Close()
+		dev.Close()
+	}) {
+		fmt.Fprintln(os.Stderr, "lasitan-cluster: shutdown timed out, exiting anyway")
 	}
-	fwdMu.Lock()
-	if fwd != nil {
-		fwd.Close()
-	}
-	fwdMu.Unlock()
-	_ = uapi.Close()
-	dev.Close()
 	time.Sleep(200 * time.Millisecond)
 	changes <- svc.Status{State: svc.Stopped}
 	return false, 0
