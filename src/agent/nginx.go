@@ -266,7 +266,7 @@ func (m *nginxManager) writeTree(d *core.DesiredNginx) error {
 		return err
 	}
 	// Validate here; on failure restore the backup tree.
-	if err := testConfig(); err != nil {
+	if err := testConfigHealing(); err != nil {
 		// Adopted files can clash with the managed tree (an undefined upstream, a
 		// port we just took, a syntax error in an old include). Quarantine only the
 		// files that actually break the config: dropping the whole imported dir
@@ -521,6 +521,48 @@ func testConfig() error {
 		return fmt.Errorf("nginx -t: %s", nginxReason(string(out)))
 	}
 	return nil
+}
+
+// testConfigHealing retries once after pinning nginx to its own user when the
+// config test died on a temp-dir chown. The probe in workerDirective cannot see
+// every build's worker user, and an adopted config can reintroduce the problem,
+// so the failure itself is the signal instead of a guess.
+func testConfigHealing() error {
+	err := testConfig()
+	if err == nil {
+		return nil
+	}
+	if !needsWorkerFallback(err.Error()) {
+		return err
+	}
+	if !forceWorkerUser() {
+		return err
+	}
+	return testConfig()
+}
+
+// needsWorkerFallback names the one failure a `user` line can fix. Matching the
+// kernel error keeps unrelated test failures on the normal path.
+func needsWorkerFallback(msg string) bool {
+	return strings.Contains(msg, "chown(") && strings.Contains(msg, "Operation not permitted")
+}
+
+// forceWorkerUser rewrites the live main config with a hard `user` line,
+// reporting whether anything changed.
+func forceWorkerUser() bool {
+	directive := forcedWorkerDirective()
+	if directive == "" {
+		return false
+	}
+	body, readErr := os.ReadFile(core.NginxConf)
+	if readErr != nil {
+		return false
+	}
+	patched := injectWorkerUser(string(body), directive)
+	if patched == string(body) {
+		return false
+	}
+	return os.WriteFile(core.NginxConf, []byte(patched), 0640) == nil
 }
 
 func reloadOrStart(running bool) error {

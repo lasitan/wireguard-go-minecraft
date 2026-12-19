@@ -143,6 +143,11 @@ func nginxRunsAsRoot() bool {
 	if isRoot() {
 		return true
 	}
+	// A password handed over from the panel elevates us just as well as a
+	// pre-configured sudoers entry, and nginx is then started through it.
+	if sudoPassword() != "" {
+		return true
+	}
 	_, ok := passwordlessSudo()
 	return ok
 }
@@ -160,28 +165,77 @@ func workerDirective() string {
 	if !nginxRunsAsRoot() {
 		return ""
 	}
-	probe := filepath.Join(core.NginxTmpDir, "client_body")
-	if _, err := os.Stat(probe); err != nil {
+	if workerChownAllowed() {
 		return ""
 	}
-	u, err := user.Lookup("nobody")
-	if err != nil {
+	return currentUserDirective()
+}
+
+// forcedWorkerDirective is the last resort used when `nginx -t` still answers
+// chown(...) not permitted after our probe said the chown would work (a build
+// whose worker user is neither nobody nor anything we can look up). It is only
+// valid while nginx starts as root.
+func forcedWorkerDirective() string {
+	if !nginxRunsAsRoot() {
 		return ""
 	}
-	uid, err1 := strconv.Atoi(u.Uid)
-	gid, err2 := strconv.Atoi(u.Gid)
-	if err1 != nil || err2 != nil {
-		return ""
+	return currentUserDirective()
+}
+
+// currentUserDirective names the account we run as, so nginx's own chown of its
+// temp dirs becomes a no-op to the same uid.
+func currentUserDirective() string {
+	name := "root"
+	if me, err := user.Current(); err == nil && me != nil && me.Username != "" {
+		name = me.Username
 	}
+	return "user " + name + ";\n"
+}
+
+// workerChownAllowed reports whether this host lets nginx hand its temp dirs to
+// the distro worker user. The probe directory is created first: on a fresh
+// install it does not exist yet, and an absent path used to make this function
+// answer "allowed" by default, which is how
+// chown("/etc/lasitan/nginx/tmp/client_body", 65534) kept failing.
+func workerChownAllowed() bool {
+	probe := probeTempDir()
+	if probe == "" {
+		return false
+	}
+	uid, gid := workerIDs()
 	if err := os.Chown(probe, uid, gid); err != nil {
-		me, merr := user.Current()
-		name := "root"
-		if merr == nil && me != nil && me.Username != "" {
-			name = me.Username
-		}
-		return "user " + name + ";\n"
+		return false
 	}
 	// chown works here: hand the directory back and let nginx do it itself.
-	_ = os.Chown(probe, 0, 0)
-	return ""
+	_ = os.Chown(probe, os.Getuid(), os.Getgid())
+	return true
+}
+
+// probeTempDir prefers the tree currently being staged, because it exists at
+// this point and lives on the same filesystem as the tree nginx will run from.
+// It only creates the live path when there is no staged tree yet.
+func probeTempDir() string {
+	staged := filepath.Join(core.NginxDir+".new", "tmp", "client_body")
+	if fi, err := os.Stat(staged); err == nil && fi.IsDir() {
+		return staged
+	}
+	live := filepath.Join(core.NginxTmpDir, "client_body")
+	if err := os.MkdirAll(live, 0750); err != nil {
+		return ""
+	}
+	return live
+}
+
+// workerIDs resolves the user nginx will drop to. Builds that ship without a
+// `nobody` passwd entry still use uid 65534, which is what the failing chown
+// line names, so fall back to it instead of giving up on the probe.
+func workerIDs() (int, int) {
+	if u, err := user.Lookup("nobody"); err == nil {
+		uid, uidErr := strconv.Atoi(u.Uid)
+		gid, gidErr := strconv.Atoi(u.Gid)
+		if uidErr == nil && gidErr == nil {
+			return uid, gid
+		}
+	}
+	return 65534, 65534
 }

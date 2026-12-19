@@ -26,6 +26,9 @@ func privilegedCommand(name string, args ...string) (*exec.Cmd, error) {
 // workerDirective is Unix-only: nginx on Windows is not managed here.
 func workerDirective() string { return "" }
 
+// forcedWorkerDirective is Unix-only as well.
+func forcedWorkerDirective() string { return "" }
+
 // setSudoPassword has nothing to do on Windows: the agent already runs as the
 // installing user.
 func setSudoPassword(string) error { return nil }
