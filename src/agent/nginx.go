@@ -33,6 +33,10 @@ type nginxManager struct {
 	importSig        string
 	appliedImportSig string
 	importError      string
+	// siteError names managed sites whose generated file had to be taken out
+	// because nginx refused it (unknown directive on an old build, unusable
+	// upstream, bad regex). The rest of the config stays live.
+	siteError string
 }
 
 func newNginxManager() *nginxManager {
@@ -52,6 +56,7 @@ func (m *nginxManager) publish(st core.NginxStatus) {
 	st.AdoptedFrom = m.adoptedFrom
 	st.Imported = m.imported
 	st.ImportError = m.importError
+	st.SiteError = m.siteError
 	m.status = st
 }
 
@@ -182,6 +187,7 @@ func (m *nginxManager) teardownLocked(installed bool, version string) error {
 	m.importSig = ""
 	m.appliedImportSig = ""
 	m.importError = ""
+	m.siteError = ""
 	// The card had its own nginx before us: give the ports back, otherwise
 	// turning management off silently leaves the machine with no web server.
 	if hadAdopted && adopted != "" {
@@ -196,6 +202,9 @@ func (m *nginxManager) teardownLocked(installed bool, version string) error {
 func (m *nginxManager) writeTree(d *core.DesiredNginx) error {
 	tmp := core.NginxDir + ".new"
 	bak := core.NginxDir + ".bak"
+	// A fresh tree is about to be validated; any previous site rejection is
+	// re-derived from this round instead of lingering.
+	m.siteError = ""
 	if err := os.RemoveAll(tmp); err != nil {
 		return err
 	}
@@ -237,10 +246,10 @@ func (m *nginxManager) writeTree(d *core.DesiredNginx) error {
 		}
 	}
 	for _, c := range d.Certs {
-		if err := os.WriteFile(filepath.Join(tmp, "certs", safeName(c.ID)+".crt"), []byte(c.CertPEM), 0640); err != nil {
+		if err := os.WriteFile(filepath.Join(tmp, "certs", core.NginxFileName(c.ID, 64)+".crt"), []byte(c.CertPEM), 0640); err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(tmp, "certs", safeName(c.ID)+".key"), []byte(c.KeyPEM), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(tmp, "certs", core.NginxFileName(c.ID, 64)+".key"), []byte(c.KeyPEM), 0600); err != nil {
 			return err
 		}
 	}
@@ -267,6 +276,18 @@ func (m *nginxManager) writeTree(d *core.DesiredNginx) error {
 	}
 	// Validate here; on failure restore the backup tree.
 	if err := testConfigHealing(); err != nil {
+		// A managed site can be refused for reasons the master cannot know from
+		// here: `grpc_pass` on a pre-1.13 build, an upstream name that does not
+		// resolve on this network, a TLSv1.3 protocol on an old OpenSSL. Take out
+		// only the files nginx names, so the rest keeps serving instead of the
+		// whole card losing its web server.
+		if moved, qerr := quarantineBadSites(nginxReason(err.Error())); qerr == nil && len(moved) > 0 {
+			m.siteError = moved[0]
+			if len(moved) > 1 {
+				m.siteError += " 等 " + strconv.Itoa(len(moved)) + " 个站点"
+			}
+			return nil
+		}
 		// Adopted files can clash with the managed tree (an undefined upstream, a
 		// port we just took, a syntax error in an old include). Quarantine only the
 		// files that actually break the config: dropping the whole imported dir
@@ -294,6 +315,55 @@ func (m *nginxManager) writeTree(d *core.DesiredNginx) error {
 		return err
 	}
 	return nil
+}
+
+// quarantineBadSites takes out the generated site files nginx refuses, one round
+// at a time, so a single unusable site cannot cost the card every other site.
+// Returns a human line per removed site: "<id>: <reason>".
+func quarantineBadSites(reason string) ([]string, error) {
+	off := core.NginxSitesDir + ".off"
+	if strings.TrimSpace(reason) == "" {
+		reason = "配置被拒绝"
+	}
+	var moved []string
+	for round := 0; round < 8; round++ {
+		if testConfig() == nil {
+			return moved, nil
+		}
+		entries, err := os.ReadDir(core.NginxSitesDir)
+		if err != nil {
+			return moved, err
+		}
+		progress := false
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") {
+				continue
+			}
+			src := filepath.Join(core.NginxSitesDir, e.Name())
+			if err := os.MkdirAll(off, 0750); err != nil {
+				return moved, err
+			}
+			dst := filepath.Join(off, e.Name())
+			_ = os.Remove(dst)
+			if err := os.Rename(src, dst); err != nil {
+				return moved, err
+			}
+			if testConfig() == nil {
+				// Leaving this one out makes the config valid: it stays out.
+				id := strings.TrimSuffix(e.Name(), ".conf")
+				moved = append(moved, id+": "+reason)
+				progress = true
+				break
+			}
+			if err := os.Rename(dst, src); err != nil {
+				return moved, err
+			}
+		}
+		if !progress {
+			return moved, nil
+		}
+	}
+	return moved, nil
 }
 
 // quarantineBadImported finds the adopted files that break the config by taking

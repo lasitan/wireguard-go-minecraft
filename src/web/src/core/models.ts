@@ -375,6 +375,8 @@ export type NginxStatus = {
   imported?: NginxImportedSite[];
   /** Why adopted files are not live (clash with managed sites, bad syntax). */
   importError?: string;
+  /** Managed sites nginx refused, taken out so the rest keeps serving. */
+  siteError?: string;
 };
 
 /** One config file inherited from the machine's own nginx. Read-only: editing

@@ -212,7 +212,25 @@ var (
 	rePath    = regexp.MustCompile(`^/[A-Za-z0-9._~/-]{0,254}$`)
 	reRoot    = regexp.MustCompile(`^/[A-Za-z0-9._~/-]{0,254}$`)
 	reTypes   = regexp.MustCompile(`^[A-Za-z0-9._+/* -]{0,255}$`)
+	reFileID  = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 )
+
+// NginxFileName turns a site or certificate id into the file name both sides
+// must agree on. Master writes the path into the config and the agent creates
+// the file, so one shared function is the only way the two cannot drift; a "/"
+// left in an id would put the file in a subdirectory that `include sites/*.conf`
+// never matches.
+func NginxFileName(v string, max int) string {
+	out := reFileID.ReplaceAllString(strings.TrimSpace(v), "")
+	if len(out) > max {
+		out = out[:max]
+	}
+	out = strings.Trim(out, ".")
+	if out == "" {
+		return "x"
+	}
+	return out
+}
 
 func sanitize(v string, max int) string {
 	v = strings.Map(func(r rune) rune {
@@ -238,11 +256,19 @@ func ValidateNginxConfig(cfg *NginxConfig) error {
 		return nil
 	}
 	seenCert := false
+	seenID := map[string]string{}
 	for i := range cfg.Sites {
 		s := &cfg.Sites[i]
 		if strings.TrimSpace(s.ID) == "" {
 			return fmt.Errorf("site %d: id required", i)
 		}
+		// The file name is the sanitized id: two ids that sanitize the same way
+		// would silently overwrite each other instead of both being served.
+		fileID := NginxFileName(s.ID, 64)
+		if other, dup := seenID[fileID]; dup {
+			return fmt.Errorf("site %s: same file name as site %s", s.ID, other)
+		}
+		seenID[fileID] = s.ID
 		if err := ValidateServerName(s.Name); err != nil {
 			return fmt.Errorf("site %s: %w", s.ID, err)
 		}
@@ -274,6 +300,9 @@ func ValidateNginxConfig(cfg *NginxConfig) error {
 				}
 			} else if strings.TrimSpace(s.TLS.CertID) == "" {
 				return fmt.Errorf("site %s: certId required", s.ID)
+			}
+			if err := validateProtocols(s.TLS.Protocols); err != nil {
+				return fmt.Errorf("site %s: %w", s.ID, err)
 			}
 			seenCert = true
 		}
@@ -344,8 +373,27 @@ func validateWS(w NginxWS) error {
 		if t == "" {
 			continue
 		}
-		if !reTimeout.MatchString(sanitize(t, 12)) {
+		if err := checkTimeout(t); err != nil {
 			return fmt.Errorf("bad ws timeout %q", t)
+		}
+	}
+	return nil
+}
+
+// validateProtocols keeps ssl_protocols to the values nginx actually accepts.
+// An unknown token makes nginx refuse the whole config with
+// `invalid value "..." in /etc/lasitan/nginx/sites/...`, which used to take every
+// site down with it.
+func validateProtocols(v string) error {
+	v = strings.TrimSpace(sanitize(v, 40))
+	if v == "" {
+		return nil
+	}
+	for _, tok := range strings.Fields(v) {
+		switch tok {
+		case "SSLv2", "SSLv3", "TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3":
+		default:
+			return fmt.Errorf("unknown ssl protocol %q", tok)
 		}
 	}
 	return nil
@@ -359,7 +407,7 @@ func validateGRPC(g NginxGRPC) error {
 		if t == "" {
 			continue
 		}
-		if !reTimeout.MatchString(sanitize(t, 12)) {
+		if err := checkTimeout(t); err != nil {
 			return fmt.Errorf("bad grpc timeout %q", t)
 		}
 	}
@@ -369,20 +417,52 @@ func validateGRPC(g NginxGRPC) error {
 	return nil
 }
 
-func validateHTTP(h NginxHTTP) error {
-	for _, v := range []string{h.ClientMaxBodySize, h.GzipCompLevel} {
-		if v == "" {
-			continue
+// checkTimeout accepts what nginx accepts: a number with an optional unit, and
+// small enough that nginx's millisecond conversion cannot overflow. A value like
+// `99999h` passes a shape check but nginx then refuses it with "invalid value".
+func checkTimeout(v string) error {
+	v = sanitize(v, 12)
+	if !reTimeout.MatchString(v) {
+		return fmt.Errorf("shape")
+	}
+	num, unit := v, "s"
+	for _, u := range []string{"ms", "s", "m", "h", "d"} {
+		if strings.HasSuffix(v, u) {
+			num = strings.TrimSuffix(v, u)
+			unit = u
+			break
 		}
+	}
+	n, err := strconv.Atoi(num)
+	if err != nil || n < 0 {
+		return fmt.Errorf("number")
+	}
+	per := map[string]int64{"ms": 1, "s": 1000, "m": 60000, "h": 3600000, "d": 86400000}[unit]
+	if n >= 0 && int64(n)*per > 2147483647 {
+		return fmt.Errorf("overflow")
+	}
+	return nil
+}
+
+func validateHTTP(h NginxHTTP) error {
+	if v := h.ClientMaxBodySize; v != "" {
 		if !reSize.MatchString(sanitize(v, 12)) {
 			return fmt.Errorf("bad http size %q", v)
+		}
+	}
+	// gzip_comp_level is 1..9; nginx refuses 0 or 12 as an invalid value and
+	// takes the whole config with it.
+	if v := strings.TrimSpace(h.GzipCompLevel); v != "" {
+		n, err := strconv.Atoi(sanitize(v, 2))
+		if err != nil || n < 1 || n > 9 {
+			return fmt.Errorf("bad gzip level %q", h.GzipCompLevel)
 		}
 	}
 	for _, t := range []string{h.KeepaliveTimeout, h.SendTimeout, h.ProxyConnectTimeout, h.ProxyReadTimeout, h.ProxySendTimeout} {
 		if t == "" {
 			continue
 		}
-		if !reTimeout.MatchString(sanitize(t, 12)) {
+		if err := checkTimeout(t); err != nil {
 			return fmt.Errorf("bad http timeout %q", t)
 		}
 	}
@@ -488,7 +568,7 @@ func RenderNginx(cfg *NginxConfig, certs map[string]NginxCert, acme *NginxAcme, 
 				used[s.TLS.CertID] = true
 			}
 		}
-		files[NginxSitesDir+"/"+sanitize(s.ID, 64)+".conf"] = renderNginxSite(s, acmeOn)
+		files[NginxSitesDir+"/"+NginxFileName(s.ID, 64)+".conf"] = renderNginxSite(s, acmeOn)
 	}
 	for id := range used {
 		c, ok := certs[id]
@@ -675,10 +755,10 @@ func renderNginxSite(s NginxSite, acme bool) string {
 				base = AcmeCertBase(names[0])
 			}
 		} else {
-			base = NginxCertsDir + "/" + sanitize(s.TLS.CertID, 64)
+			base = NginxCertsDir + "/" + NginxFileName(s.TLS.CertID, 64)
 		}
 		if base == "" {
-			base = NginxCertsDir + "/" + sanitize(s.TLS.CertID, 64)
+			base = NginxCertsDir + "/" + NginxFileName(s.TLS.CertID, 64)
 		}
 		b.WriteString("    ssl_certificate " + base + ".crt;\n")
 		b.WriteString("    ssl_certificate_key " + base + ".key;\n")

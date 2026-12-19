@@ -259,3 +259,59 @@ func TestValidateRejectsDuplicateListenAndLocation(t *testing.T) {
 		t.Fatal("expected duplicate location rejection")
 	}
 }
+
+// nginx answers `invalid value "TLSv1.9"` and refuses the whole config, so an
+// unknown protocol must never reach the file.
+func TestValidateRejectsUnknownSSLProtocol(t *testing.T) {
+	s := baseSite()
+	s.Listens = []NginxListen{{Port: 443, TLS: true}}
+	s.TLS = &NginxTLS{CertID: "c1", Protocols: "TLSv1.2 TLSv1.9"}
+	if err := ValidateNginxConfig(&NginxConfig{Enabled: true, Sites: []NginxSite{s}}); err == nil {
+		t.Fatal("expected unknown protocol rejection")
+	}
+	s.TLS.Protocols = "TLSv1.2 TLSv1.3"
+	if err := ValidateNginxConfig(&NginxConfig{Enabled: true, Sites: []NginxSite{s}}); err != nil {
+		t.Fatalf("known protocols rejected: %v", err)
+	}
+}
+
+// Two ids that sanitize to the same file name would silently overwrite one
+// another in sites/.
+func TestValidateRejectsSiteFileCollision(t *testing.T) {
+	a := baseSite()
+	a.ID = "site/1"
+	b := baseSite()
+	b.ID = "site1"
+	b.Name = "b.example"
+	b.Listens = []NginxListen{{Port: 8080}}
+	if err := ValidateNginxConfig(&NginxConfig{Enabled: true, Sites: []NginxSite{a, b}}); err == nil {
+		t.Fatal("expected file name collision rejection")
+	}
+}
+
+// Values nginx answers with `invalid value` take the whole configuration down.
+func TestValidateRejectsValuesNginxWouldRefuse(t *testing.T) {
+	cases := []struct {
+		name  string
+		patch func(*NginxSite)
+		ok    bool
+	}{
+		{"gzip level 12", func(s *NginxSite) { s.HTTP.GzipCompLevel = "12" }, false},
+		{"gzip level 0", func(s *NginxSite) { s.HTTP.GzipCompLevel = "0" }, false},
+		{"gzip level 9", func(s *NginxSite) { s.HTTP.GzipCompLevel = "9" }, true},
+		{"timeout overflows ms", func(s *NginxSite) { s.HTTP.ProxyReadTimeout = "99999h" }, false},
+		{"timeout in range", func(s *NginxSite) { s.HTTP.ProxyReadTimeout = "600s" }, true},
+		{"ws timeout overflows", func(s *NginxSite) { s.WS.ReadTimeout = "99999d" }, false},
+	}
+	for _, c := range cases {
+		s := baseSite()
+		c.patch(&s)
+		err := ValidateNginxConfig(&NginxConfig{Enabled: true, Sites: []NginxSite{s}})
+		if c.ok && err != nil {
+			t.Fatalf("%s: rejected a valid value: %v", c.name, err)
+		}
+		if !c.ok && err == nil {
+			t.Fatalf("%s: accepted a value nginx would refuse", c.name)
+		}
+	}
+}

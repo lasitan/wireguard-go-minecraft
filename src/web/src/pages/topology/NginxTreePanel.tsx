@@ -652,6 +652,7 @@ function ConfigView({
         </span>
       </div>
       {mother.status?.error ? <p className="nginx-error">{mother.status.error}</p> : null}
+      {mother.status?.siteError ? <p className="nginx-error">{mother.status.siteError}</p> : null}
 
       <div className="nginx-section-head">
         <span className="nginx-section-title">

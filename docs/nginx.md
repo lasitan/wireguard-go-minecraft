@@ -109,11 +109,34 @@ Agent 侧（`agent/nginx.go` + `agent/acme.go`）：
 
 **另一层兜底**：探测看不穿所有构建（worker 用户既不叫 `nobody` 也可能是别的 uid）。因此 `testConfigHealing()` 在 `nginx -t` 因 `chown(...) Operation not permitted` 失败时，改写线上主配置硬写一行 `user <当前用户>;` 再测一次；只有这两个关键字同时命中才走这条路，别的原因（upstream 缺失、server_name 非法）仍然按原样报错。
 
+**单个站点被拒不能拖垮全站**：`nginx -t` 是整棵树一把验，任何一处 `[emerg]` 都会让纳管实例起不来，所有站点一起消失。所以 `writeTree` 在校验失败后先跑 `quarantineBadSites()`：把 `sites/*.conf` 逐个挪到 `sites.off/` 再重测，挪掉哪个能过就把它留在外面，其余原样放回，最多 8 轮，最终能留下来的站点继续对外服务。被拒的站点名与真实原因写进 `NginxStatus.siteError`，面板在该卡片下直接显示（例如 `sy40tfr: unknown directive "grpc_pass"`）。下一轮配置变化时整棵树重建，被拒的站点会自动重试。
+
+**已知会让 `nginx -t` 报 `[emerg]` 的来源，逐项对应处理**：
+
+| 报错 | 触发条件 | 现在的处理 |
+| --- | --- | --- |
+| `chown(...) failed (1: Operation not permitted)` | 宿主拒绝把临时目录 chown 给 worker 用户 | `workerDirective()` 探测后写 `user <当前用户>;`；`testConfigHealing()` 再兜一层 |
+| `host not found in upstream "x"` | 站点引用的上游名在本机解析不了，或老配置的 `upstream` 没搬过来 | 自动搬 `upstream` 到 `imported/00-shared.conf`；仍失败则该文件进 `imported.off/` 或被 `quarantineBadSites` 隔离 |
+| `invalid server_name "…"` | `server_name` 含非 ASCII、空格、通配位置非法 | `ValidateServerName()` 只放行 `[A-Za-z0-9.*_~-]`，最多 20 个名字；面板同步标红 |
+| `invalid value "TLSv1.9"` | `ssl_protocols` 写了 nginx 不认的值 | `validateProtocols()` 白名单：`SSLv2/SSLv3/TLSv1/TLSv1.1/TLSv1.2/TLSv1.3` |
+| `invalid value "12"` | `gzip_comp_level` 超出 1..9 | `validateHTTP()` 限定 1..9 |
+| `invalid value "99999h"` | 超时数值换算成毫秒后溢出 32 位 | `checkTimeout()` 校验形状并限制总毫秒数 |
+| `unknown directive "grpc_pass"` | nginx 版本早于 1.13.10，或编译时没带 grpc 模块 | 主控无法预知版本，由 `quarantineBadSites` 隔离该站点，面板显示原因 |
+| `cannot load certificate ... No such file or directory` | 站点挂了证书但文件没落地（证书库空 PEM、ACME 首签失败） | ACME 站点先写自签占位证书；仍缺文件则由 `quarantineBadSites` 隔离该站点 |
+| `duplicate ... directive` | 同一 block 里写了两次同一指令（WS 与 HTTP 超时曾撞车） | 渲染时 WS 超时覆盖 HTTP 超时，每条指令只写一次 |
+| `"server" directive is not allowed here` | ACME catch-all 被写到 `http{}` 之外 | catch-all 固定在 `http{}` 内渲染 |
+| 同一端口两个 `default_server` | 老配置自带 `default_server`，与纳管默认 server 撞车 | 导入时剥掉 `listen` 上的 `default_server` |
+| `duplicate upstream` | 老站点的 `upstream` 名与纳管站点重名 | `00-shared.conf` 按名字去重，重名的整份不进 imported |
+| 站点文件互相覆盖 | 两个站点 id 净化后同名，后者覆盖前者 | `ValidateNginxConfig()` 用 `NginxFileName()` 做去重校验，直接拒绝保存 |
+| `open() ... failed (2: No such file or directory)` | 老配置里 `include` 了不存在的文件 | 该文件进 `imported.off/`，状态里给出原因 |
+
 **权限前置**：安装软件包、写 `/etc/lasitan`、绑 80/443、chown 临时目录都需要 root。`ensurePrivilege()` 在协调一开始就判断：root 直接用；非 root 但有免密 `sudo -n` 就走 sudo（`agent/nginx_priv_unix.go`）；两者都不行直接报「需要 root 权限」，而不是让 apt 回 `exit status 100`、nginx 回 `chown ... not permitted` 这种看起来无关的现象。
 
 **面板内提权**：报「需要 root 权限」时，面板会显示密码输入与「提权」按钮。`POST /api/nginx/sudo` 把密码通过控制帧 `TypeSudo` 直发那一张卡片（不落库、不写日志），agent 用 `sudo -S -v` 校验，成功后只留在内存里，之后所有特权命令改走 `sudo -S` 复用同一份密码；校验通过后 agent 立刻重跑上一次 nginx 协调并回传状态，不需要再点一次安装。进程重启即丢弃密码，不会长期驻留。
 
-关闭/移除时 Agent 停止我们的实例、把目录改名为 `nginx.disabled`，不会 `rm` 掉现场；如果这台机器原本自带 nginx，还会把端口交回给系统服务（`systemctl start nginx` 等）。
+关闭/移除时 Agent 停止我们的实例、把目录改名为 `nginx.disabled`，不会 `rm` 掉现场；如果这台机器原本自带 nginx，还会把端口交回给系统服务（`systemctl start nginx` 等），并恢复它的开机自启动。
+
+**开机自启动的归属**：接管时 `stopForeignNginx()` 会顺手 `systemctl disable nginx`，否则重启后发行版单元先抢到 :80/:443，我们的实例起不来，两套配置还会交替生效。这一步写成 `/etc/lasitan/nginx.unit-disabled` 标记（放在树外，因为停用时整棵树会被改名成 `nginx.disabled`）。退出纳管时 `startForeignNginx()` 先 `enable nginx` 再启动，标记随之删除；只有我们禁用过的单元才会被恢复，操作员自己禁用的不会被我们擅自打开。
 
 ## 5.1 接管机器上已有的 nginx
 

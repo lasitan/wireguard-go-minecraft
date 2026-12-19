@@ -215,6 +215,9 @@ type NginxStatus struct {
 	// ImportError explains why adopted files are not live (clash with managed
 	// sites, syntax error). Imported rows keep Rejected set in that case.
 	ImportError string `json:"importError,omitempty"`
+	// SiteError names managed sites that had to be taken out of the config
+	// because nginx refused their generated file. Everything else keeps serving.
+	SiteError string `json:"siteError,omitempty"`
 }
 
 // NginxCertReport is one certificate the agent holds on disk for an

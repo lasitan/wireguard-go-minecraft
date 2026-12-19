@@ -109,6 +109,9 @@ func foreignNginxAlive(root string) bool {
 // back to signalling the master process. Idempotent: a stopped nginx is fine.
 func stopForeignNginx(root string) error {
 	if !foreignNginxAlive(root) {
+		// Still disable the unit: an autostart on the next boot would grab the
+		// ports before our instance can, and the two configs would alternate.
+		_ = disableForeignNginx()
 		return nil
 	}
 	candidates := [][]string{
@@ -124,6 +127,7 @@ func stopForeignNginx(root string) error {
 		}
 		_, _ = runCapture(25*time.Second, path, c[1:]...)
 		if !foreignNginxAlive(root) {
+			_ = disableForeignNginx()
 			return nil
 		}
 	}
@@ -131,6 +135,7 @@ func stopForeignNginx(root string) error {
 		_ = terminateProcess(pid)
 		for i := 0; i < 25; i++ {
 			if !processAlive(pid) {
+				_ = disableForeignNginx()
 				return nil
 			}
 			time.Sleep(200 * time.Millisecond)
@@ -139,11 +144,53 @@ func stopForeignNginx(root string) error {
 	if foreignNginxAlive(root) {
 		return fmt.Errorf("nginx (config %s) 仍在运行，无法释放端口", root)
 	}
+	_ = disableForeignNginx()
 	return nil
+}
+
+// disableMarker records that we turned the distro unit's autostart off, so
+// teardown only re-enables a unit this agent disabled and never flips one the
+// operator had already disabled. It sits beside the tree, not inside it: turning
+// management off renames the tree to nginx.disabled and the marker must outlive
+// that.
+func disableMarker() string { return core.NginxDir + ".unit-disabled" }
+
+// disableForeignNginx turns off the distro unit's boot autostart after we took
+// its ports. Only systemd has that notion; SysV/OpenRC installs are left alone.
+func disableForeignNginx() error {
+	if fileExists(disableMarker()) {
+		return nil
+	}
+	path, err := exec.LookPath("systemctl")
+	if err != nil {
+		return err
+	}
+	if _, err := runCapture(25*time.Second, path, "disable", "nginx"); err != nil {
+		// A unit that lives in /usr/lib (not /etc/systemd/system) is still
+		// stoppable per boot by our reconcile; no marker means no re-enable.
+		return err
+	}
+	_ = os.MkdirAll(filepath.Dir(disableMarker()), 0750)
+	return os.WriteFile(disableMarker(), []byte("systemctl\n"), 0640)
+}
+
+// enableForeignNginx undoes disableForeignNginx when we were the ones who
+// turned the autostart off.
+func enableForeignNginx() {
+	if !fileExists(disableMarker()) {
+		return
+	}
+	if path, err := exec.LookPath("systemctl"); err == nil {
+		_, _ = runCapture(25*time.Second, path, "enable", "nginx")
+	}
+	_ = os.Remove(disableMarker())
 }
 
 // startForeignNginx hands the ports back after management is turned off.
 func startForeignNginx(root string) {
+	// We disabled the distro unit's autostart when we took the ports; put it
+	// back before starting, otherwise the machine loses web on the next reboot.
+	enableForeignNginx()
 	if _, ok := detectForeignConfig(); !ok {
 		return
 	}
