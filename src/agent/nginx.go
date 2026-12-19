@@ -166,7 +166,7 @@ func (m *nginxManager) teardownLocked(installed bool, version string) error {
 	}
 	ours := fileExists(core.NginxConf)
 	if ours {
-		_ = runNginx("-s", "stop")
+		_ = runNginx("-s", "stop", "-c", core.NginxConf)
 	}
 	adopted, hadAdopted := readAdoptMarker(core.NginxDir)
 	if _, err := os.Stat(core.NginxDir); err == nil {
