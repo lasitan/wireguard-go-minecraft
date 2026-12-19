@@ -105,6 +105,8 @@ Agent 侧（`agent/nginx.go` + `agent/acme.go`）：
 
 **临时目录归自己**：主配置显式写 `client_body_temp_path` / `proxy_temp_path` / `fastcgi_temp_path` / `uwsgi_temp_path` / `scgi_temp_path` 到 `/etc/lasitan/nginx/tmp/*`，agent 在建树时先建好这些目录。发行版默认的 `/var/lib/nginx/...` 属于包管理器，nginx 启动时要 chown 给 worker 用户，agent 没 root 时必然失败。
 
+**worker 用户随宿主能力降级**：即使是 root，也有宿主（容器、某些挂载）拒绝 chown 到别人的 uid，`nginx -t` 就报 `chown("/etc/lasitan/nginx/tmp/client_body", 65534) failed (1: Operation not permitted)` 并整份拒收。所以 agent 在写主配置前先试一次 chown 探测（`workerDirective()`）：能 chown 就不动，保持发行版默认的 worker 用户（最小权限）；不能 chown 就注入一行 `user <当前用户>;`（root 运行即 `user root;`），让 worker 与目录属主一致，chown 变成内核直接放行的 no-op。`user` 指令只在 nginx 以 root 启动时合法，因此探测还要确认自己是 root 或有免密 sudo，否则不写。
+
 **权限前置**：安装软件包、写 `/etc/lasitan`、绑 80/443、chown 临时目录都需要 root。`ensurePrivilege()` 在协调一开始就判断：root 直接用；非 root 但有免密 `sudo -n` 就走 sudo（`agent/nginx_priv_unix.go`）；两者都不行直接报「需要 root 权限」，而不是让 apt 回 `exit status 100`、nginx 回 `chown ... not permitted` 这种看起来无关的现象。
 
 关闭/移除时 Agent 停止我们的实例、把目录改名为 `nginx.disabled`，不会 `rm` 掉现场；如果这台机器原本自带 nginx，还会把端口交回给系统服务（`systemctl start nginx` 等）。

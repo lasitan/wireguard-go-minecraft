@@ -6,7 +6,12 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/user"
+	"path/filepath"
+	"strconv"
 	"sync"
+
+	"golang.zx2c4.com/wireguard/src/core"
 )
 
 // errNoPrivilege is reported instead of a raw exit status when nginx work needs
@@ -68,4 +73,54 @@ func privilegedCommand(name string, args ...string) (*exec.Cmd, error) {
 		return nil, errNoPrivilege
 	}
 	return exec.Command(sudo, append([]string{"-n", path}, args...)...), nil
+}
+
+// nginxRunsAsRoot reports whether the nginx we start will have root rights, so
+// the `user` directive (root-only) can be written without making `nginx -t`
+// refuse the config.
+func nginxRunsAsRoot() bool {
+	if isRoot() {
+		return true
+	}
+	_, ok := passwordlessSudo()
+	return ok
+}
+
+// workerDirective returns a `user` line to inject into the generated main config
+// when the host refuses to chown nginx temp dirs to the distro worker user.
+//
+// nginx runs as root and chowns client_body_temp_path etc. to its worker user
+// (nobody on some builds). Containers and some mounts answer EPERM even for
+// root, and nginx then rejects the whole config with
+// chown("/etc/lasitan/nginx/tmp/client_body", 65534) failed (1: Operation not
+// permitted). Making the workers the same user as the master turns that chown
+// into a no-op, which the kernel always allows.
+func workerDirective() string {
+	if !nginxRunsAsRoot() {
+		return ""
+	}
+	probe := filepath.Join(core.NginxTmpDir, "client_body")
+	if _, err := os.Stat(probe); err != nil {
+		return ""
+	}
+	u, err := user.Lookup("nobody")
+	if err != nil {
+		return ""
+	}
+	uid, err1 := strconv.Atoi(u.Uid)
+	gid, err2 := strconv.Atoi(u.Gid)
+	if err1 != nil || err2 != nil {
+		return ""
+	}
+	if err := os.Chown(probe, uid, gid); err != nil {
+		me, merr := user.Current()
+		name := "root"
+		if merr == nil && me != nil && me.Username != "" {
+			name = me.Username
+		}
+		return "user " + name + ";\n"
+	}
+	// chown works here: hand the directory back and let nginx do it itself.
+	_ = os.Chown(probe, 0, 0)
+	return ""
 }

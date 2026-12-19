@@ -223,6 +223,11 @@ func (m *nginxManager) writeTree(d *core.DesiredNginx) error {
 		if !ok {
 			return fmt.Errorf("refusing to write outside %s: %s", core.NginxDir, path)
 		}
+		if path == core.NginxConf {
+			// Root-only `user` line when this host cannot chown temp dirs to the
+			// distro worker user (see workerDirective).
+			body = injectWorkerUser(body, workerDirective())
+		}
 		full := filepath.Join(tmp, rel)
 		if err := os.MkdirAll(filepath.Dir(full), 0750); err != nil {
 			return err
@@ -327,6 +332,21 @@ func quarantineBadImported() ([]string, error) {
 		return moved, fmt.Errorf("配置仍有错误")
 	}
 	return moved, nil
+}
+
+// injectWorkerUser puts directive (a full `user x;` line, possibly empty) right
+// after worker_processes in the generated main config. It never rewrites a
+// config that already carries a user line.
+func injectWorkerUser(body, directive string) string {
+	if directive == "" || strings.Contains(body, "\nuser ") || strings.HasPrefix(body, "user ") {
+		return body
+	}
+	const anchor = "worker_processes auto;\n"
+	if i := strings.Index(body, anchor); i >= 0 {
+		at := i + len(anchor)
+		return body[:at] + directive + body[at:]
+	}
+	return directive + body
 }
 
 func safeName(s string) string {

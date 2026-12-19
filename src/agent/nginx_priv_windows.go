@@ -22,3 +22,6 @@ func ensurePrivilege() error { return nil }
 func privilegedCommand(name string, args ...string) (*exec.Cmd, error) {
 	return exec.Command(name, args...), nil
 }
+
+// workerDirective is Unix-only: nginx on Windows is not managed here.
+func workerDirective() string { return "" }
