@@ -3,7 +3,7 @@ import { MASTER_ID } from "../../core/constants";
 import { migrateLegacyKey, scopedKey } from "../../core/ScopedStorage";
 import { state } from "../../core/state";
 import { ResolveIpConflicts } from "../../topology/ResolveIpConflicts";
-import { goHome } from "../../app/FocusNav";
+import { goHome, focusTarget } from "../../app/FocusNav";
 import { AgentPanel } from "../agentPanel/AgentPanel";
 import { MasterPanel } from "../masterPanel/MasterPanel";
 import "./drawer.css";
@@ -115,9 +115,28 @@ export function SettingsDrawer() {
     }
   };
 
+  // A click on the scrim is not automatically "close": with the card panel
+  // open, hitting another card should swap the panel's content instead of
+  // dismissing it. The scrim covers the stage, so hit-test with it out of the
+  // way and look for the card's data-id.
+  const onScrimClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const scrim = e.currentTarget;
+    scrim.style.pointerEvents = "none";
+    const hit = document.elementFromPoint(e.clientX, e.clientY);
+    scrim.style.pointerEvents = "";
+    const card = hit?.closest("[data-id]") as HTMLElement | null;
+    const id = card?.dataset.id || "";
+    if (id) {
+      // A card under the pointer: keep the panel open, swap what it shows.
+      void focusTarget(id);
+      return;
+    }
+    void goHome();
+  };
+
   return (
     <>
-      <div className={`drawer-scrim${open ? " show" : ""}`} id="drawer-scrim" onClick={() => void goHome()} />
+      <div className={`drawer-scrim${open ? " show" : ""}`} id="drawer-scrim" onClick={onScrimClick} />
       <aside
         id="settings-drawer"
         className={`settings-drawer${open ? " open" : ""}${swap ? " content-swap" : ""}${resizing ? " resizing" : ""}`}
