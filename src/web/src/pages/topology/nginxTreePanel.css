@@ -133,6 +133,11 @@
   border-radius: 6px;
   word-break: break-word;
 }
+/* Validation line that sits inside a field label. */
+.nginx-error.is-inline {
+  display: block;
+  margin: 4px 0 0;
+}
 .nginx-note {
   margin: 6px 2px 8px;
   padding: 6px 8px;

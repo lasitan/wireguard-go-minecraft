@@ -13,7 +13,7 @@ nginx 不是全局配置，而是**每张卡片各一份**：
 
 ## 2. 界面三层
 
-1. **安装（列表）** —— 所有卡片，可多选。勾选后逐台下发 `{enabled:true, sites:[默认站点]}`，卡片自行安装 nginx。这里也是**证书库**的入口。
+1. **安装（列表）** —— 所有卡片，可多选。勾选后逐台下发 `{enabled:true, sites:[默认站点]}`，卡片自行安装 nginx。默认站点的 `server_name` 取**卡片地址**（去掉掩码与端口，如 `10.7.0.5/24` → `10.7.0.5`，取不出就 `_`），**不能取卡片名称**：名称是自由文本（多为中文），而 `server_name` 只接受主机名字符，用名称播种会被 Master 以 `invalid server_name` 拒绝，安装直接失败；历史上存下来的非法名称在安装时按地址重建，站点名称字段非法时保存前就报错。这里也是**证书库**的入口。
 2. **卡片（树杈）** —— 只列已纳管的卡片，按 `cluster`（有则用）或子网前缀分组，右侧显示状态徽标（`v1.24.x` / 未运行 / 错误）。
 3. **配置（单卡片）** —— 「网站列表」是主岔，每个网站可展开编辑。
 
@@ -21,7 +21,7 @@ nginx 不是全局配置，而是**每张卡片各一份**：
 
 | 位置 | 字段 | 落到的 nginx 指令 |
 | --- | --- | --- |
-| 网站 | `name` | `server_name`（可空格分隔多个名字，最多 20 个） |
+| 网站 | `name` | `server_name`（可空格分隔多个名字，最多 20 个；只接受 `A-Za-z0-9.*_~-`，中文名称不是合法值） |
 | 监听 | `listens[{port,tls,http2}]` | `listen 80;` / `listen 443 ssl http2;` |
 | 证书 | `tls.certId` 或 `tls.auto`、`tls.protocols` | `ssl_certificate`、`ssl_certificate_key`、`ssl_protocols`、`ssl_session_cache` |
 | WebSocket | `ws.enabled / compression / readTimeout / sendTimeout` | `Upgrade`+`Connection` 头、`proxy_read_timeout`、`proxy_send_timeout`；`compression:on` 时透传 `Sec-WebSocket-Extensions` |

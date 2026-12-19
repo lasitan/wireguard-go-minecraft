@@ -249,6 +249,30 @@
 
 ---
 
+## 修复安装 nginx 时报 invalid server_name（2026-12-19，v2.21.2）
+
+### ✅ 现象
+
+点安装后报 `site sy40tfr: invalid server_name "嘿华-开发"`，卡片装不上。
+
+### ✅ 根因
+
+`NginxTreePanel` 的默认站点用**卡片名称**当 `server_name`（`newSite(m.name || m.address)`）。卡片名称是自由文本，这类机器名就是中文；而 `server_name` 只接受主机名字符（`^[A-Za-z0-9.*_~-]{1,253}$`），Master 的 `ValidateNginxConfig` 直接拒收，安装请求第一步就失败。新增站点也走同一条错误路径。
+
+### ✅ 修法
+
+- 新增 `core/serverName.ts`：`serverNames` / `badServerName`（复刻后端 `reName` 与 20 个上限）/ `seedServerName`（卡片地址去掩码去端口，`10.7.0.5/24` → `10.7.0.5`，取不出用 `_`）
+- `defaultConfig` 与「添加网站」改用 `seedServerName(m.address)`，名称不再参与
+- 安装前 `repairNames()`：历史遗留的非法名称按卡片地址重建，其余字段原样，安装不再被一条旧数据卡死（提示语为「已下发，站点名称按卡片地址重建」）
+- 保存/停用前拦一道：站点名称非法直接报 `站点名称无效 <值>`，不必等 Master 回错；站点名称输入框下方同步显示错误
+
+### ✅ 验证（桩 Master 按后端规则校验 server_name + 无头 Edge 真点安装）
+
+- 卡片名 `嘿华-开发`、地址 `10.7.0.5/24`：安装请求体里 `server_name` 为 `10.7.0.5`，被接受，面板显示「已下发」
+- 预置一条旧规格（`id: sy40tfr`、`name: 嘿华-开发`，即用户现场那份）：安装后名称重建为 `10.7.0.5`，`id` 与端口、路由原样保留，面板显示「已下发，站点名称按卡片地址重建」
+
+---
+
 ## 待补
 
 - 【位置待指定】网络组数据是否要同步到 Master（多端一致），当前仅本地按指纹保存

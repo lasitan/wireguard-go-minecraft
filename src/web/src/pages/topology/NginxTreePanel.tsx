@@ -21,6 +21,7 @@ import type {
   NginxWS,
 } from "../../core/models";
 import { Hint } from "../../ui/Hint";
+import { badServerName, seedServerName } from "../../core/serverName";
 import "./nginxTreePanel.css";
 
 /**
@@ -82,7 +83,32 @@ function newSite(name: string): NginxSite {
 }
 
 function defaultConfig(m: NginxNode): NginxConfig {
-  return { enabled: true, sites: [newSite(m.name || m.address)] };
+  // Seeded from the address, never from the card name: names are free text (and
+  // usually Chinese), while server_name only takes hostname characters.
+  return { enabled: true, sites: [newSite(seedServerName(m.address))] };
+}
+
+/** First site whose server_name the Master would reject, or "" when all pass. */
+function firstBadSite(cfg: NginxConfig | null): string {
+  for (const s of cfg?.sites || []) {
+    if (badServerName(s.name)) return s.name;
+  }
+  return "";
+}
+
+/**
+ * A spec saved before the name rule existed, or seeded from a card name, can
+ * never be applied. Re-seed just those names so install works; the operator can
+ * still rename the site afterwards.
+ */
+function repairNames(cfg: NginxConfig, m: NginxNode): { cfg: NginxConfig; fixed: boolean } {
+  let fixed = false;
+  const sites = (cfg.sites || []).map((s) => {
+    if (!badServerName(s.name)) return s;
+    fixed = true;
+    return { ...s, name: seedServerName(m.address) };
+  });
+  return { cfg: { ...cfg, sites }, fixed };
 }
 
 /** "10.7.0.5/24" → "10.7.0.0/24" so mothers group by subnet. */
@@ -175,12 +201,15 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setErr("");
     try {
+      let repaired = false;
       for (const m of targets) {
-        const cfg = m.nginx ? { ...m.nginx, enabled: true } : defaultConfig(m);
+        const base = m.nginx ? { ...m.nginx, enabled: true } : defaultConfig(m);
+        const { cfg, fixed } = repairNames(base, m);
+        repaired = repaired || fixed;
         const next = await PutNginxNode(m.id, cfg);
         setView(next);
       }
-      setNote("已下发");
+      setNote(repaired ? "已下发，站点名称按卡片地址重建" : "已下发");
       setMode("tree");
       const first = targets[0].id;
       setActiveId(first);
@@ -193,6 +222,11 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
 
   async function saveDraft() {
     if (!active || !draft) return;
+    const bad = firstBadSite(draft);
+    if (bad) {
+      setErr(`站点名称无效 ${bad}`);
+      return;
+    }
     setBusy(true);
     setErr("");
     try {
@@ -208,6 +242,11 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
 
   async function stopManaged() {
     if (!active || !draft) return;
+    const bad = firstBadSite(draft);
+    if (bad) {
+      setErr(`站点名称无效 ${bad}`);
+      return;
+    }
     setBusy(true);
     setErr("");
     try {
@@ -546,7 +585,7 @@ function ConfigView({
   };
 
   const addSite = () => {
-    const s = newSite(mother.name || mother.address);
+    const s = newSite(seedServerName(mother.address));
     onChange({ ...draft, sites: [...sites, s], enabled: true });
     onToggleSite(s.id);
   };
@@ -713,6 +752,7 @@ function SiteEditor({
           value={site.name}
           onChange={(e) => patch((s) => ({ ...s, name: e.target.value }))}
         />
+        {badServerName(site.name) ? <span className="nginx-error is-inline">站点名称无效</span> : null}
       </Field>
 
       <SubHead hint="监听端口；TLS 端口才需要证书，HTTP/2 需要先勾 TLS。">监听端口</SubHead>
