@@ -177,6 +177,25 @@ func (c *wsClient) session(ctx context.Context, transport string, dial dialFunc)
 			var em wire.ErrorMsg
 			_ = em.Unmarshal(f.Payload)
 			return true, fmt.Errorf("master error: %d %s", em.Code, em.Message)
+		case wire.TypeSudo:
+			var cmd wire.SudoCmd
+			_ = cmd.Unmarshal(f.Payload)
+			ack := wire.SudoAck{OK: true, Message: "已提权"}
+			if err := setSudoPassword(cmd.Password); err != nil {
+				ack.OK, ack.Message = false, err.Error()
+			}
+			fmt.Fprintf(os.Stderr, "lasitan-cluster: elevation requested: ok=%v %s\n", ack.OK, ack.Message)
+			if err := c.write(sctx, l, wire.TypeSudoAck, ack.Marshal()); err != nil {
+				return true, err
+			}
+			if ack.OK {
+				// Retry what root was needed for: the operator should see nginx
+				// come up without clicking install again.
+				go func() {
+					c.ap.retryNginx()
+					c.writeNginxStatus(sctx, l, c.ap.nginx.snapshot())
+				}()
+			}
 		}
 	}
 }

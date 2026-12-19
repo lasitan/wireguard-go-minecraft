@@ -3,12 +3,14 @@
 package agent
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 
 	"golang.zx2c4.com/wireguard/src/core"
@@ -49,10 +51,52 @@ func ensurePrivilege() error {
 	if isRoot() {
 		return nil
 	}
+	if sudoPassword() != "" {
+		return nil
+	}
 	if _, ok := passwordlessSudo(); ok {
 		return nil
 	}
 	return errNoPrivilege
+}
+
+var (
+	sudoPassMu sync.Mutex
+	sudoPass   string
+)
+
+func sudoPassword() string {
+	sudoPassMu.Lock()
+	defer sudoPassMu.Unlock()
+	return sudoPass
+}
+
+// setSudoPassword validates a password typed in the panel with `sudo -v` and
+// keeps it in memory, so the agent can elevate itself from then on without
+// asking the operator again. Nothing is written to disk or logged.
+func setSudoPassword(pw string) error {
+	pw = strings.TrimRight(pw, "\r\n")
+	if pw == "" {
+		return errors.New("密码为空")
+	}
+	if isRoot() {
+		return nil // already privileged; nothing to remember
+	}
+	path, err := exec.LookPath("sudo")
+	if err != nil {
+		return errors.New("未找到 sudo")
+	}
+	cmd := exec.Command(path, "-S", "-p", "", "-v")
+	cmd.Stdin = strings.NewReader(pw + "\n")
+	var b bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &b, &b
+	if err := cmd.Run(); err != nil {
+		return errors.New("密码错误")
+	}
+	sudoPassMu.Lock()
+	sudoPass = pw
+	sudoPassMu.Unlock()
+	return nil
 }
 
 // privilegedCommand builds a command that runs with root rights: directly when
@@ -68,11 +112,28 @@ func privilegedCommand(name string, args ...string) (*exec.Cmd, error) {
 	if err != nil {
 		path = name
 	}
+	if pw := sudoPassword(); pw != "" {
+		// -S reads the password from stdin; -p "" keeps it out of any prompt.
+		cmd := exec.Command(sudoPath(), append([]string{"-S", "-p", "", path}, args...)...)
+		cmd.Stdin = strings.NewReader(pw + "\n")
+		return cmd, nil
+	}
 	sudo, ok := passwordlessSudo()
 	if !ok {
 		return nil, errNoPrivilege
 	}
 	return exec.Command(sudo, append([]string{"-n", path}, args...)...), nil
+}
+
+// sudoPath is the sudo binary used together with a cached password.
+func sudoPath() string {
+	if sudoBin != "" {
+		return sudoBin
+	}
+	if p, err := exec.LookPath("sudo"); err == nil {
+		return p
+	}
+	return "sudo"
 }
 
 // nginxRunsAsRoot reports whether the nginx we start will have root rights, so

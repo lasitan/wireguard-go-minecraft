@@ -134,6 +134,26 @@
   word-break: break-word;
 }
 /* Validation line that sits inside a field label. */
+.nginx-sudo {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin: 6px 2px 8px;
+}
+.nginx-sudo input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 12px;
+  border: 1px solid rgba(27, 36, 48, 0.14);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.9);
+}
+.nginx-sudo .nginx-reload {
+  flex: none;
+  padding: 6px 12px;
+}
 .nginx-error.is-inline {
   display: block;
   margin: 4px 0 0;

@@ -109,6 +109,8 @@ Agent 侧（`agent/nginx.go` + `agent/acme.go`）：
 
 **权限前置**：安装软件包、写 `/etc/lasitan`、绑 80/443、chown 临时目录都需要 root。`ensurePrivilege()` 在协调一开始就判断：root 直接用；非 root 但有免密 `sudo -n` 就走 sudo（`agent/nginx_priv_unix.go`）；两者都不行直接报「需要 root 权限」，而不是让 apt 回 `exit status 100`、nginx 回 `chown ... not permitted` 这种看起来无关的现象。
 
+**面板内提权**：报「需要 root 权限」时，面板会显示密码输入与「提权」按钮。`POST /api/nginx/sudo` 把密码通过控制帧 `TypeSudo` 直发那一张卡片（不落库、不写日志），agent 用 `sudo -S -v` 校验，成功后只留在内存里，之后所有特权命令改走 `sudo -S` 复用同一份密码；校验通过后 agent 立刻重跑上一次 nginx 协调并回传状态，不需要再点一次安装。进程重启即丢弃密码，不会长期驻留。
+
 关闭/移除时 Agent 停止我们的实例、把目录改名为 `nginx.disabled`，不会 `rm` 掉现场；如果这台机器原本自带 nginx，还会把端口交回给系统服务（`systemctl start nginx` 等）。
 
 ## 5.1 接管机器上已有的 nginx

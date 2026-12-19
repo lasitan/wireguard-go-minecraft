@@ -27,6 +27,10 @@ const (
 	// TypeNginxStatus carries JSON core.NginxStatus. Rare, so JSON inside the
 	// binary envelope like ConfigPush.
 	TypeNginxStatus MsgType = 11
+	// TypeSudo carries a password the operator typed in the panel so an
+	// unprivileged agent can elevate itself (sudo -S) and keep it in memory.
+	TypeSudo    MsgType = 12 // Master -> Agent
+	TypeSudoAck MsgType = 13 // Agent -> Master: elevated or refused
 )
 
 const headerLen = 5

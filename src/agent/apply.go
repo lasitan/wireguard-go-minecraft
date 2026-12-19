@@ -185,6 +185,21 @@ func (a *applier) apply(desired *core.DesiredConfig) error {
 	return nil
 }
 
+// retryNginx re-runs the last nginx reconciliation. Called right after the
+// operator supplied a password, so the install that failed on privileges does
+// not need a second click.
+func (a *applier) retryNginx() {
+	a.mu.Lock()
+	d := a.applied
+	a.mu.Unlock()
+	if d == nil || d.Nginx == nil {
+		return
+	}
+	if err := a.nginx.reconcile(d.Nginx); err != nil {
+		fmt.Fprintf(os.Stderr, "lasitan-cluster: nginx after elevation: %v\n", err)
+	}
+}
+
 // quiesceGrace is how long the node stays disconnected for an upgrade before it
 // brings the mesh back by itself, so a failed upgrade never leaves it dark.
 const quiesceGrace = 3 * time.Minute

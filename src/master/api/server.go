@@ -152,6 +152,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/nginx", s.handleNginx)
 	mux.HandleFunc("/api/nginx/node", s.handleNginxNode)
 	mux.HandleFunc("/api/nginx/certs", s.handleNginxCerts)
+	mux.HandleFunc("/api/nginx/sudo", s.handleNginxSudo)
 	mux.HandleFunc("/api/version", s.handleVersion)
 	mux.HandleFunc("/api/version/upgrade", s.handleUpgrade)
 	mux.HandleFunc("/api/install/agent", s.handleAgentInstallCommands)

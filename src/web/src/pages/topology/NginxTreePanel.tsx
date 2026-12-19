@@ -5,6 +5,7 @@ import {
   DeleteNginxNode,
   DownloadNginxCert,
   GetNginx,
+  PostNginxSudo,
   PutNginxNode,
 } from "../../api/nginx";
 import type {
@@ -146,6 +147,7 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [note, setNote] = useState("");
+  const [password, setPassword] = useState("");
   // Latch so the first load decides where to land, but later refreshes do not
   // yank the operator out of the editor.
   const landed = useRef(false);
@@ -193,6 +195,30 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
     setMode("config");
     setErr("");
     setNote("");
+  }
+
+  /** Cards whose last status says the agent could not get root. */
+  const needRoot = useMemo(
+    () => mothers.filter((m) => (m.status?.error || "").includes("需要 root 权限")),
+    [mothers],
+  );
+
+  async function elevate() {
+    if (needRoot.length === 0 || !password) return;
+    setBusy(true);
+    setErr("");
+    try {
+      for (const m of needRoot) {
+        await PostNginxSudo(m.id, password);
+      }
+      setPassword("");
+      setNote("已提权");
+      window.setTimeout(() => void load(), 1500);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function installPicked() {
@@ -331,6 +357,21 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
         {loading ? <p className="nginx-hint">读取中…</p> : null}
         {err ? <p className="nginx-error">{err}</p> : null}
         {note ? <p className="nginx-note">{note}</p> : null}
+
+        {needRoot.length > 0 ? (
+          <div className="nginx-sudo">
+            <input
+              type="password"
+              value={password}
+              placeholder="密码"
+              autoComplete="current-password"
+              onChange={(e) => setPassword(e.target.value)}
+            />
+            <button type="button" className="nginx-reload" disabled={busy || !password} onClick={() => void elevate()}>
+              提权
+            </button>
+          </div>
+        ) : null}
 
         {mode === "install" ? (
           <InstallView

@@ -80,6 +80,9 @@ type agentConn struct {
 
 	updMu  sync.Mutex // one RequestUpdate at a time per connection
 	updAck chan wire.UpdateAck
+
+	sudoMu  sync.Mutex // one RequestSudo at a time per connection
+	sudoAck chan wire.SudoAck
 }
 
 func NewHub(st *store.Store, statsSvc *stats.StatsService) *Hub {
@@ -400,6 +403,8 @@ func (h *Hub) readLoop(c *agentConn) {
 			}
 		case wire.TypeUpdateAck:
 			c.deliverUpdateAck(f.Payload)
+		case wire.TypeSudoAck:
+			c.deliverSudoAck(f.Payload)
 		case wire.TypeNginxStatus:
 			var st core.NginxStatus
 			if err := json.Unmarshal(f.Payload, &st); err == nil {

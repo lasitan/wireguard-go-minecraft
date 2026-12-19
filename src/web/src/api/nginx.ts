@@ -23,6 +23,15 @@ export function DeleteNginxNode(nodeId: string): Promise<NginxView> {
   });
 }
 
+/** Send one card's sudo password so an agent without root can elevate itself.
+ * The password is passed straight through to that agent and never stored. */
+export function PostNginxSudo(nodeId: string, password: string): Promise<{ message: string }> {
+  return requestApi<{ message: string }>("/api/nginx/sudo", {
+    method: "POST",
+    body: JSON.stringify({ id: nodeId, password }),
+  });
+}
+
 /**
  * Certificates are issued by the cards' built-in ACME client, so the library
  * is read-only apart from deleting. There is no upload path on purpose: the

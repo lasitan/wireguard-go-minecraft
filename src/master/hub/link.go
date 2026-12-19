@@ -121,6 +121,7 @@ func (h *Hub) serve(link agentLink, remote string) {
 		send:    make(chan []byte, hubSendQueue),
 		cfgSig:  make(chan struct{}, 1),
 		updAck:  make(chan wire.UpdateAck, 1),
+		sudoAck: make(chan wire.SudoAck, 1),
 		ctx:     ctx,
 		cancel:  cancel,
 	}
