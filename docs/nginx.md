@@ -144,15 +144,18 @@ Agent 侧（`agent/nginx.go` + `agent/acme.go`）：
 
 1. **认出它**：`detectForeignConfig()` 在 `/etc/nginx`、`/usr/local/nginx/conf`、`/usr/local/etc/nginx`、`/opt/homebrew/etc/nginx` 等位置找 `nginx.conf`，命中即视为「机器自带」。`/etc/lasitan/nginx` 永远不在候选里，所以不会把自己当外人。
 2. **同步原有配置**：只收 nginx 真正加载的文件——`conf.d/*.conf`、`sites-enabled/*`（symlink 会解析去重）、`vhosts/*.conf`，外加主配置里**内联**的 `server{}` 块（`core.ExtractServerBlocks` 按大括号层级提取，`http{}` 之外的 `stream{}` 里的 `server` 不会被误抓）。`sites-available` 不算：那里面是没启用的站点，导进来等于替人打开。
-3. **原样保留**：复制到 `/etc/lasitan/nginx/imported/<序号>-<文件名>.conf`，字节不变，只做三件事——去掉 `listen` 上的 `default_server`（默认 server 归纳管配置，两份默认会让 `nginx -t` 直接拒绝整棵树），丢掉 `*_temp_path`（它指向发行版自己的 `/var/lib/nginx`，nginx 启动时要把它 chown 给 worker 用户，没权限就报 `chown(...) failed (1: Operation not permitted)` 整份拒绝；纳管主配置已把临时目录设在自己的树里），丢掉发行版自带的欢迎页（`default` + `server_name _`）。
+3. **导入即属本项目**：复制到 `/etc/lasitan/nginx/imported/<文件名>-<key 哈希前 6 位>.conf`，字节不变，只做三件事——去掉 `listen` 上的 `default_server`（默认 server 归纳管配置，两份默认会让 `nginx -t` 直接拒绝整棵树），丢掉 `*_temp_path`（它指向发行版自己的 `/var/lib/nginx`，nginx 启动时要把它 chown 给 worker 用户，没权限就报 `chown(...) failed (1: Operation not permitted)` 整份拒绝；纳管主配置已把临时目录设在自己的树里），丢掉发行版自带的欢迎页（`default` + `server_name _`）。
 4. **把上游名一起搬过来**：老站点的 `proxy_pass http://lightsail_backend` 依赖 http 级的 `upstream` 块，而这些块常在主配置的 `http{}` 里内联（或落在别的 `*.conf`）。`imported/00-shared.conf` 汇总 `upstream` / `map` / `geo` 块与 `log_format`、`limit_*_zone`、`*_cache_path` 这些可被引用的 http 级定义，按名字去重（site 文件里已经定义的不会重复搬，重名 upstream 会整份拒绝），文件名以 `00-` 开头保证先于站点加载。缺了这一步 nginx 会报 `host not found in upstream "<名字>"`。
 5. **让出端口**：`systemctl stop nginx` → `service nginx stop` → `rc-service nginx stop` → `/etc/init.d/nginx stop`，都不行就按 pid 文件发 SIGTERM。停不下来就报错，而不是假装成功。
 6. **一起加载**：生成的 `nginx.conf` 里多一行 `include /etc/lasitan/nginx/imported/*.conf;`，于是老站点继续对外服务，只是进程换成了纳管实例。
 7. **按文件兜底**：万一某个接管文件真和纳管站点冲突（语法错误、遗留端口），`nginx -t` 失败后会**逐个**把 imported 里的文件挪走再验：挪掉哪个能过，就把哪个留在 `imported.off/`，其余原样放回。只牺牲真正有问题的那几个文件，状态里写明 `importError` 与每个文件的 `rejected`，不会因为一个坏文件让整台卡片没有 nginx。
 8. **记住谁被接管**：`/etc/lasitan/nginx/.adopted` 记下原配置目录，停用纳管时用它把系统 nginx 重新拉起来。
-9. **改完源文件再保存一次即可再同步**：`imported` 目录每次协调都会按源文件签名重写，源文件删掉则对应文件也被清掉。
+9. **改完源文件再保存一次即可再同步**：`imported` 目录每次协调都会按源文件签名重写，源文件删掉则对应文件也被清掉。文件名取「源文件名 + 源 key 的哈希」，所以增删别的文件不会让剩下的文件改名。
+10. **删除留在本项目**：面板上「原有配置」每行可删。删除记在卡片配置的 `importDeleted` 里（普通文件记绝对源路径，`nginx.conf` 里的内联 `server{}` 块记 `<路径>#<第几块>`），Agent 每次导入都会跳过这些 key，不会因为源文件还在又被导回来。删除本身也参与 `DesiredNginx.Hash`，所以只删一个接管站点也能触发一次重写与 reload。
 
-界面上体现为：安装列表里这种卡片带 `已有` 徽标（`status.foreignFrom`），已纳管的卡片也能再勾一次（=重新下发并重新同步）；卡片配置页在「网站列表」下面多一段只读的「原有配置」，列 `server_name`、端口、目标地址。
+界面上体现为：安装列表里这种卡片带 `已有` 徽标（`status.foreignFrom`），已纳管的卡片也能再勾一次（=重新下发并重新同步）；卡片配置页在「网站列表」下面多一段「原有配置」，列 `server_name`、端口、目标地址，每行一个删除按钮。
+
+启用纳管**不会**替操作员生成默认站点：站点列表初始为空，新增站点也从空 `server_name` 开始。以前那种「用卡片 IP 或卡片名兜个默认站点」的做法会产出没人要的 IP 站点，且卡片名通常是中文，`server_name "嘿华-开发"` 会被 nginx 直接拒绝（`invalid server_name`）。现在站点名必须由操作员填真实域名，名称非法时面板在表单上就地报错，不再静默改写。
 
 ## 6. 状态回传
 

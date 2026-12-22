@@ -335,16 +335,24 @@ const sharedFileName = "00-shared.conf"
 // importForeignSites copies the adopted config into core.NginxImportedDir and
 // returns the summaries plus a signature of the source config (so a change on
 // the machine triggers a rewrite even when Master's hash is unchanged).
-func importForeignSites(root string) ([]core.NginxImportedSite, string, error) {
-	return importForeignInto(root, core.NginxImportedDir)
+// deleted lists sources the operator removed in the panel: they are not copied
+// back in.
+func importForeignSites(root string, deleted []string) ([]core.NginxImportedSite, string, error) {
+	return importForeignInto(root, core.NginxImportedDir, deleted)
 }
 
 // importForeignInto is the testable half of importForeignSites: dest is where the
 // adopted files land (core.NginxImportedDir in production).
-func importForeignInto(root, dest string) ([]core.NginxImportedSite, string, error) {
+func importForeignInto(root, dest string, deleted []string) ([]core.NginxImportedSite, string, error) {
 	type entry struct {
-		source string
-		body   string
+		// key is the stable identity the panel deletes by: the source path, and
+		// for an inline block that path plus "#<ordinal>".
+		key  string
+		body string
+	}
+	dead := make(map[string]bool, len(deleted))
+	for _, k := range deleted {
+		dead[strings.TrimSpace(k)] = true
 	}
 	var entries []entry
 	for _, src := range foreignSiteFiles(root) {
@@ -352,18 +360,29 @@ func importForeignInto(root, dest string) ([]core.NginxImportedSite, string, err
 		if err != nil {
 			continue
 		}
-		entries = append(entries, entry{source: src, body: string(b)})
+		entries = append(entries, entry{key: src, body: string(b)})
 	}
-	// Hand-written nginx.conf files keep their vhosts inline.
+	// Hand-written nginx.conf files keep their vhosts inline. Each block gets its
+	// own key so deleting one does not take the others with it.
 	if b, err := os.ReadFile(filepath.Join(root, "nginx.conf")); err == nil {
 		conf := filepath.Join(root, "nginx.conf")
 		for i, block := range core.ExtractServerBlocks(string(b)) {
 			entries = append(entries, entry{
-				source: conf,
-				body:   fmt.Sprintf("# inline server block %d from %s\n%s\n", i+1, conf, block),
+				key:  conf + "#" + strconv.Itoa(i+1),
+				body: fmt.Sprintf("# inline server block %d from %s\n%s\n", i+1, conf, block),
 			})
 		}
 	}
+	// A deleted source belongs to the project now: it is neither copied in nor
+	// counted in the signature, so removing it triggers exactly one rewrite.
+	live := entries[:0]
+	for _, e := range entries {
+		if dead[e.key] {
+			continue
+		}
+		live = append(live, e)
+	}
+	entries = live
 
 	if err := os.MkdirAll(dest, 0750); err != nil {
 		return nil, "", err
@@ -371,14 +390,14 @@ func importForeignInto(root, dest string) ([]core.NginxImportedSite, string, err
 	keep := map[string]bool{}
 	sites := make([]core.NginxImportedSite, 0, len(entries))
 	hash := sha256.New()
-	for i, e := range entries {
+	for _, e := range entries {
 		servers, ports, tls, targets := core.SummarizeNginxConfig(e.body)
-		if core.IsPlaceholderSite(e.source, servers) {
+		if core.IsPlaceholderSite(e.key, servers) {
 			continue
 		}
-		name := fmt.Sprintf("%02d-%s.conf", i+1, safeName(strings.TrimSuffix(filepath.Base(e.source), ".conf")))
-		body := fmt.Sprintf("# imported from %s\n# adopted by lasitan-cluster: served as-is, edit the original file\n",
-			e.source) + core.StripTempPaths(core.StripDefaultServer(e.body))
+		name := importName(e.key)
+		body := fmt.Sprintf("# imported from %s\n# adopted by lasitan-cluster: delete it in the panel to stop importing\n", e.key) +
+			core.StripTempPaths(core.StripDefaultServer(e.body))
 		if !strings.HasSuffix(body, "\n") {
 			body += "\n"
 		}
@@ -391,11 +410,13 @@ func importForeignInto(root, dest string) ([]core.NginxImportedSite, string, err
 		keep[name] = true
 		hash.Write([]byte(name))
 		hash.Write([]byte{0})
+		hash.Write([]byte(e.key))
+		hash.Write([]byte{0})
 		hash.Write([]byte(e.body))
 		hash.Write([]byte{0})
 		sites = append(sites, core.NginxImportedSite{
 			Name:    name,
-			Source:  e.source,
+			Source:  e.key,
 			Servers: servers,
 			Ports:   ports,
 			TLS:     tls,
@@ -440,6 +461,17 @@ func importForeignInto(root, dest string) ([]core.NginxImportedSite, string, err
 		sig = ""
 	}
 	return sites, sig, nil
+}
+
+// importName is the on-disk name for one adopted entry: the source's base name
+// plus a hash of its key. Names must not shift when another adopted file appears
+// or is deleted, otherwise every removal would rename the remaining files and
+// the panel's delete list would stop matching them.
+func importName(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	src := strings.SplitN(key, "#", 2)[0]
+	base := safeName(strings.TrimSuffix(filepath.Base(src), ".conf"))
+	return base + "-" + hex.EncodeToString(sum[:])[:6] + ".conf"
 }
 
 // diskImportedSites summarizes what is already in the managed imported dir,

@@ -22,7 +22,7 @@ import type {
   NginxWS,
 } from "../../core/models";
 import { Hint } from "../../ui/Hint";
-import { badServerName, seedServerName } from "../../core/serverName";
+import { badServerName } from "../../core/serverName";
 import "./nginxTreePanel.css";
 
 /**
@@ -83,10 +83,10 @@ function newSite(name: string): NginxSite {
   };
 }
 
-function defaultConfig(m: NginxNode): NginxConfig {
-  // Seeded from the address, never from the card name: names are free text (and
-  // usually Chinese), while server_name only takes hostname characters.
-  return { enabled: true, sites: [newSite(seedServerName(m.address))] };
+function defaultConfig(_m: NginxNode): NginxConfig {
+  // No site is invented for the operator: the address is not a domain and a
+  // server_name of the card's own IP is a site nobody asked for.
+  return { enabled: true, sites: [] };
 }
 
 /** First site whose server_name the Master would reject, or "" when all pass. */
@@ -95,21 +95,6 @@ function firstBadSite(cfg: NginxConfig | null): string {
     if (badServerName(s.name)) return s.name;
   }
   return "";
-}
-
-/**
- * A spec saved before the name rule existed, or seeded from a card name, can
- * never be applied. Re-seed just those names so install works; the operator can
- * still rename the site afterwards.
- */
-function repairNames(cfg: NginxConfig, m: NginxNode): { cfg: NginxConfig; fixed: boolean } {
-  let fixed = false;
-  const sites = (cfg.sites || []).map((s) => {
-    if (!badServerName(s.name)) return s;
-    fixed = true;
-    return { ...s, name: seedServerName(m.address) };
-  });
-  return { cfg: { ...cfg, sites }, fixed };
 }
 
 /** "10.7.0.5/24" → "10.7.0.0/24" so mothers group by subnet. */
@@ -224,18 +209,23 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
   async function installPicked() {
     const targets = mothers.filter((m) => picked.has(m.id));
     if (targets.length === 0) return;
+    const bad = targets.find((m) => firstBadSite(m.nginx ?? null));
+    if (bad) {
+      setMode("config");
+      setActiveId(bad.id);
+      setDraft(bad.nginx ? structuredClone(bad.nginx) : defaultConfig(bad));
+      setErr(`站点名称无效 ${firstBadSite(bad.nginx ?? null)}`);
+      return;
+    }
     setBusy(true);
     setErr("");
     try {
-      let repaired = false;
       for (const m of targets) {
-        const base = m.nginx ? { ...m.nginx, enabled: true } : defaultConfig(m);
-        const { cfg, fixed } = repairNames(base, m);
-        repaired = repaired || fixed;
+        const cfg = m.nginx ? { ...m.nginx, enabled: true } : defaultConfig(m);
         const next = await PutNginxNode(m.id, cfg);
         setView(next);
       }
-      setNote(repaired ? "已下发，站点名称按卡片地址重建" : "已下发");
+      setNote("已下发");
       setMode("tree");
       const first = targets[0].id;
       setActiveId(first);
@@ -295,6 +285,30 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
       setView(next);
       setDraft(null);
       setMode("tree");
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /**
+   * Drop one adopted source. It is imported once and belongs to the project
+   * afterwards, so the source key is recorded on the card and the agent stops
+   * copying it in; the operator's own unsaved edits in the draft are kept.
+   */
+  async function deleteImported(source: string) {
+    if (!active) return;
+    const base = active.nginx ?? { enabled: true, sites: [] };
+    const keys = (base.importDeleted ?? []).filter((k) => k !== source);
+    const cfg: NginxConfig = { ...base, enabled: true, importDeleted: [...keys, source] };
+    setBusy(true);
+    setErr("");
+    try {
+      const next = await PutNginxNode(active.id, cfg);
+      setView(next);
+      setDraft((prev) => (prev ? { ...prev, enabled: true, importDeleted: cfg.importDeleted } : prev));
+      setNote("已删除");
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -400,6 +414,7 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
             openSite={openSite}
             onToggleSite={(id) => setOpenSite((cur) => (cur === id ? "" : id))}
             onChange={setDraft}
+            onDeleteImported={(src) => void deleteImported(src)}
             onCertChanged={() => void load()}
           />
         ) : null}
@@ -409,7 +424,7 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
         {mode === "install" ? (
           <>
             <button type="button" className="nginx-apply" disabled={busy || picked.size === 0} onClick={() => void installPicked()}>
-              {busy ? "下发中…" : `安装 Nginx（${picked.size}）`}
+              {busy ? "下发中…" : `安装 Nginx ${picked.size}`}
             </button>
             <button type="button" className="nginx-reload" onClick={() => void load()}>
               刷新
@@ -501,13 +516,13 @@ function InstallView({
               {m.status?.foreignFrom ? (
                 <span className="nginx-badge-with-hint">
                   <span className="nginx-badge is-idle">已有</span>
-                  <Hint label="已有 Nginx" text={`这台机器已自带 Nginx（${m.status.foreignFrom}）。勾选安装会接管它：站点配置全部保留，系统服务停止后由本面板启动。`} />
+                  <Hint label="已有 Nginx" text={`这台机器已自带 Nginx：${m.status.foreignFrom}。勾选安装会接管它，站点配置全部保留，系统服务停止后由本面板启动。`} />
                 </span>
               ) : null}
               {m.status?.imported?.length ? (
                 <span className="nginx-badge-with-hint">
                   <span className="nginx-badge">原有 {m.status.imported.length}</span>
-                  <Hint label="原有配置" text="这些站点配置文件取自机器原来的 Nginx，原样加载；改动请直接改服务器上的原文件，保存时会重新同步。" />
+                  <Hint label="原有配置" text="这些站点取自机器原来的 Nginx，已导入本项目，可在此删除；删除后不再导入。" />
                 </span>
               ) : null}
               <StatusBadge mother={m} />
@@ -607,6 +622,7 @@ function ConfigView({
   openSite,
   onToggleSite,
   onChange,
+  onDeleteImported,
   onCertChanged,
 }: {
   mother: NginxNode;
@@ -616,6 +632,7 @@ function ConfigView({
   openSite: string;
   onToggleSite: (id: string) => void;
   onChange: (next: NginxConfig) => void;
+  onDeleteImported: (source: string) => void;
   onCertChanged: () => void;
 }) {
   const sites = draft.sites ?? [];
@@ -626,7 +643,9 @@ function ConfigView({
   };
 
   const addSite = () => {
-    const s = newSite(seedServerName(mother.address));
+    // Empty name: the operator types the domain. Reusing the card address would
+    // create an IP site nobody asked for.
+    const s = newSite("");
     onChange({ ...draft, sites: [...sites, s], enabled: true });
     onToggleSite(s.id);
   };
@@ -681,7 +700,7 @@ function ConfigView({
                   <span className="nginx-twist" aria-hidden>
                     {open ? "▾" : "▸"}
                   </span>
-                  <span className="nginx-site-name">{s.name || "（未命名）"}</span>
+                  <span className="nginx-site-name">{s.name || "未命名"}</span>
                   <span className="nginx-site-ports">{siteSummary(s)}</span>
                 </button>
                 <label className="nginx-switch" aria-label="启用该网站">
@@ -708,7 +727,11 @@ function ConfigView({
         })}
       </ul>
 
-      <ImportedSites status={mother.status} />
+      <ImportedSites
+        status={mother.status}
+        deleted={draft.importDeleted ?? []}
+        onDelete={onDeleteImported}
+      />
 
       <CertLibrary certs={certs} acme={acme} reports={reports} onChanged={onCertChanged} onRefresh={onCertChanged} />
     </>
@@ -716,29 +739,36 @@ function ConfigView({
 }
 
 /**
- * Sites inherited from the machine's own nginx. They are listed next to the
- * managed ones because that is what the card actually serves, but they stay
- * read-only: the file on the server is the source of truth, and this panel only
- * mirrors it.
+ * Sites inherited from the machine's own nginx. They are imported once and then
+ * belong to this project, so each one can be deleted here; a deletion is
+ * remembered on the card and the source file is never copied back in.
  */
-function ImportedSites({ status }: { status?: NginxStatus }) {
-  const list = status?.imported ?? [];
+function ImportedSites({
+  status,
+  deleted,
+  onDelete,
+}: {
+  status?: NginxStatus;
+  deleted: string[];
+  onDelete: (source: string) => void;
+}) {
+  // The card's wire status lags one reconcile behind a deletion, so the deleted
+  // keys are filtered here too: the row must disappear as soon as it is removed.
+  const gone = new Set(deleted.map((k) => k.trim()));
+  const list = (status?.imported ?? []).filter((f) => !f.source || !gone.has(f.source));
   if (list.length === 0 && !status?.importError) return null;
   return (
     <>
       <div className="nginx-section-head">
         <span className="nginx-section-title">
           原有配置
-          <Hint
-            label="原有配置"
-            text="这台机器上手写的 Nginx 站点被原样接管：文件不改、由纳管实例一起加载。改内容请改服务器上的原文件，下次保存会重新同步；停用纳管时端口会还给系统 Nginx。"
-          />
+          <Hint label="原有配置" text="这台机器上原有的 Nginx 站点，已导入本项目；删除后不再导入。" />
         </span>
       </div>
       {status?.importError ? <p className="nginx-error">{status.importError}</p> : null}
       <ul className="nginx-imported">
         {list.map((f) => (
-          <li key={f.name} className={`nginx-imported-row${f.rejected ? " is-rejected" : ""}`}>
+          <li key={f.source || f.name} className={`nginx-imported-row${f.rejected ? " is-rejected" : ""}`}>
             <span className="nginx-imported-name">{f.servers?.join(" ") || f.name}</span>
             <span className="nginx-imported-meta">
               {(f.ports ?? []).map((p) => `${p}${f.tls ? "s" : ""}`).join(" · ") || "无端口"}
@@ -752,6 +782,15 @@ function ImportedSites({ status }: { status?: NginxStatus }) {
             ) : (
               <span className="nginx-badge">原有</span>
             )}
+            <button
+              type="button"
+              className="nginx-icon-danger"
+              aria-label="删除"
+              disabled={!f.source}
+              onClick={() => f.source && onDelete(f.source)}
+            >
+              ✕
+            </button>
           </li>
         ))}
         {list.length === 0 ? <li className="nginx-hint">没有配置</li> : null}
@@ -872,7 +911,7 @@ function SiteEditor({
         </button>
       </div>
 
-      <SubHead hint="只有勾了 TLS 的端口才需要证书；仅 80 端口时这里不出现证书配置。证书全部来自证书库（只读镜像）。">
+      <SubHead hint="只有勾了 TLS 的端口才需要证书；仅 80 端口时这里不出现证书配置。证书全部来自证书库，只读镜像。">
         证书
       </SubHead>
       {tlsOn ? (
@@ -881,14 +920,14 @@ function SiteEditor({
             label="自动申请并续期"
             hint={
               acme.enabled
-                ? `内置 ACME（HTTP-01）：${primary || "server_name"} 由所在卡片自行申请并保存证书，到期前 ${acme.renewBeforeDays || 30} 天自动续期，证书库只做镜像。需域名已解析到该卡且 80 端口可达。`
+                ? `内置 ACME HTTP-01：${primary || "server_name"} 由所在卡片自行申请并保存证书，到期前 ${acme.renewBeforeDays || 30} 天自动续期，证书库只做镜像。需域名已解析到该卡且 80 端口可达。`
                 : "Master 未启用 ACME，自动证书不可用"
             }
           >
             <Switch checked={auto} disabled={!acme.enabled} onChange={setAuto} />
           </Field>
           {auto ? null : (
-            <Field label="证书" hint="来自证书库（只读），保存时随配置下发到卡片">
+            <Field label="证书" hint="来自证书库，只读，保存时随配置下发到卡片">
               <select
                 className="nginx-input"
                 value={site.tls?.certId ?? ""}
@@ -903,7 +942,7 @@ function SiteEditor({
                 {certs.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
-                    {c.notAfter ? `（${c.notAfter.slice(0, 10)} 到期）` : ""}
+                    {c.notAfter ? ` ${c.notAfter.slice(0, 10)} 到期` : ""}
                   </option>
                 ))}
               </select>
@@ -1119,8 +1158,8 @@ function SiteEditor({
         </div>
       ) : null}
 
-      <SubHead hint="location：path + 类型（proxy 反代、grpc 转发、static 静态目录）+ 目标地址或本地根目录，按顺序生成。">
-        路由（location）
+      <SubHead hint="location：path 加类型 proxy 反代、grpc 转发、static 静态目录，再加目标地址或本地根目录，按顺序生成。">
+        路由
       </SubHead>
       <div className="nginx-locations">
         {(site.locations ?? []).map((loc, i) => (
@@ -1278,7 +1317,7 @@ function CertLibrary({
                   type="button"
                   className="nginx-linkbtn"
                   aria-label="下载证书 zip：证书链与私钥"
-                  title="下载 zip（证书链 + 私钥）"
+                  title="下载 zip 证书链与私钥"
                   disabled={busy === c.id}
                   onClick={() => void download(c)}
                 >

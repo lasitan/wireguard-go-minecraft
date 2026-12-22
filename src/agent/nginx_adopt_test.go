@@ -54,7 +54,7 @@ http {
     server_name off.example.com;
 }`)
 
-	sites, sig, err := importForeignInto(root, dest)
+	sites, sig, err := importForeignInto(root, dest, nil)
 	if err != nil {
 		t.Fatalf("import: %v", err)
 	}
@@ -100,7 +100,7 @@ http {
 
 	// Second pass with the same sources must not change anything (the caller
 	// compares signatures to skip a rewrite).
-	again, sig2, err := importForeignInto(root, dest)
+	again, sig2, err := importForeignInto(root, dest, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ http {
 	if err := os.Remove(filepath.Join(root, "conf.d", "shop.conf")); err != nil {
 		t.Fatal(err)
 	}
-	after, sig3, err := importForeignInto(root, dest)
+	after, sig3, err := importForeignInto(root, dest, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,12 +130,135 @@ http {
 }
 
 func TestImportForeignIntoEmptyRoot(t *testing.T) {
-	sites, sig, err := importForeignInto(t.TempDir(), filepath.Join(t.TempDir(), "imported"))
+	sites, sig, err := importForeignInto(t.TempDir(), filepath.Join(t.TempDir(), "imported"), nil)
 	if err != nil {
 		t.Fatalf("import: %v", err)
 	}
 	if len(sites) != 0 || sig != "" {
 		t.Fatalf("empty root produced %d sites / sig %q", len(sites), sig)
+	}
+}
+
+// An adopted site belongs to the project after the import: deleting it in the
+// panel must keep it out on every later sync, and must not touch the others.
+func TestImportKeepsDeletedSitesOut(t *testing.T) {
+	root := t.TempDir()
+	dest := filepath.Join(t.TempDir(), "imported")
+	write := func(rel, body string) {
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("nginx.conf", `http {
+    server {
+        listen 80;
+        server_name inline.example.com;
+        location / { proxy_pass http://127.0.0.1:7000; }
+    }
+    server {
+        listen 81;
+        server_name second.example.com;
+        location / { proxy_pass http://127.0.0.1:7001; }
+    }
+}`)
+	write("conf.d/shop.conf", `server {
+    listen 443 ssl;
+    server_name shop.example.com;
+    location / { proxy_pass http://127.0.0.1:7100; }
+}`)
+
+	sites, sig, err := importForeignInto(root, dest, nil)
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	names := map[string]string{}
+	for _, s := range sites {
+		names[strings.Join(s.Servers, ",")] = s.Source
+	}
+	shopKey := names["shop.example.com"]
+	secondKey := names["second.example.com"]
+	if shopKey == "" || secondKey == "" {
+		t.Fatalf("import keys not reported: %v", names)
+	}
+
+	// Delete one file-backed site and one inline block, keeping the other block.
+	deleted := []string{shopKey, secondKey}
+	after, sig2, err := importForeignInto(root, dest, deleted)
+	if err != nil {
+		t.Fatalf("import after delete: %v", err)
+	}
+	if sig2 == sig {
+		t.Fatal("signature must change when an adopted source is deleted")
+	}
+	var kept []string
+	for _, s := range after {
+		kept = append(kept, strings.Join(s.Servers, ","))
+	}
+	if !strings.Contains(strings.Join(kept, " "), "inline.example.com") {
+		t.Fatalf("deleting one inline block removed the others: %v", kept)
+	}
+	for _, gone := range []string{"shop.example.com", "second.example.com"} {
+		if strings.Contains(strings.Join(kept, " "), gone) {
+			t.Fatalf("%s came back after deletion: %v", gone, kept)
+		}
+	}
+	// The files of the deleted sites are gone from the managed tree, so nginx no
+	// longer serves them.
+	left, err := os.ReadDir(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != len(after) {
+		t.Fatalf("%d files left for %d live sites", len(left), len(after))
+	}
+
+	// Importing again with the same delete list changes nothing (idempotent).
+	_, sig3, err := importForeignInto(root, dest, deleted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sig3 != sig2 {
+		t.Fatalf("repeat import not stable: %s vs %s", sig2, sig3)
+	}
+}
+
+// File names must not shift when another adopted source appears or disappears,
+// otherwise a delete list keyed by source would keep hitting different files.
+func TestImportFileNamesAreStable(t *testing.T) {
+	root := t.TempDir()
+	dest := filepath.Join(t.TempDir(), "imported")
+	write := func(rel, body string) {
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("conf.d/b.conf", "server { listen 8080; server_name b.example; }")
+	first, _, err := importForeignInto(root, dest, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := map[string]string{}
+	for _, s := range first {
+		before[s.Source] = s.Name
+	}
+	// A file sorting before the existing one used to renumber everything.
+	write("conf.d/a.conf", "server { listen 8081; server_name a.example; }")
+	second, _, err := importForeignInto(root, dest, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range second {
+		if want, ok := before[s.Source]; ok && s.Name != want {
+			t.Fatalf("%s renamed %s → %s after another file appeared", s.Source, want, s.Name)
+		}
 	}
 }
 
@@ -173,7 +296,7 @@ func TestImportBringsAdoptedUpstreams(t *testing.T) {
     location / { proxy_pass http://lightsail_backend; }
 }`)
 
-	sites, _, err := importForeignInto(root, dest)
+	sites, _, err := importForeignInto(root, dest, nil)
 	if err != nil {
 		t.Fatalf("import: %v", err)
 	}
@@ -232,7 +355,7 @@ server {
     location / { proxy_pass http://api_backend; }
 }`)
 
-	if _, _, err := importForeignInto(root, dest); err != nil {
+	if _, _, err := importForeignInto(root, dest, nil); err != nil {
 		t.Fatalf("import: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dest, sharedFileName)); err == nil {

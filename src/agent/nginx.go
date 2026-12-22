@@ -63,7 +63,8 @@ func (m *nginxManager) publish(st core.NginxStatus) {
 // adoptLocked makes room for our instance on a card that already runs nginx:
 // copy its vhosts, then stop its service so the ports are free. Safe to call on
 // every reconcile — the copy is signature-guarded and a stopped nginx is a no-op.
-func (m *nginxManager) adoptLocked() error {
+// deleted names the adopted sources the operator removed in the panel.
+func (m *nginxManager) adoptLocked(deleted []string) error {
 	if m.adoptedFrom == "" {
 		if root, ok := detectForeignConfig(); ok {
 			m.adoptedFrom = root
@@ -78,7 +79,7 @@ func (m *nginxManager) adoptLocked() error {
 		_ = os.MkdirAll(core.NginxDir, 0750)
 		_ = os.WriteFile(nginxAdoptMarker, []byte(m.adoptedFrom+"\n"), 0640)
 	}
-	if sites, sig, err := importForeignSites(m.adoptedFrom); err != nil {
+	if sites, sig, err := importForeignSites(m.adoptedFrom, deleted); err != nil {
 		m.importError = "读取原有配置失败: " + err.Error()
 	} else {
 		if sig != m.importSig {
@@ -119,7 +120,7 @@ func (m *nginxManager) reconcile(d *core.DesiredNginx) error {
 	}
 	// Adopt whatever nginx this card already had before touching anything: it
 	// owns the ports we are about to bind and the sites the operator serves.
-	if err := m.adoptLocked(); err != nil {
+	if err := m.adoptLocked(d.ImportDeleted); err != nil {
 		m.publish(core.NginxStatus{Installed: installed, Version: version, Running: pidRunning(), Error: err.Error(), UpdatedAt: now})
 		return err
 	}

@@ -37,6 +37,43 @@ func TestValidateRejectsCertOnPlain80(t *testing.T) {
 	}
 }
 
+// Deleting an adopted site produces no file change, so the deletion itself must
+// move the hash — otherwise the card never re-renders and the site comes back.
+func TestRenderHashesImportDeleted(t *testing.T) {
+	cfg := &NginxConfig{Enabled: true, Sites: []NginxSite{baseSite()}}
+	base, err := RenderNginx(cfg, nil, nil, "card")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ImportDeleted = []string{"  /etc/nginx/conf.d/a.conf  ", "", "/etc/nginx/nginx.conf#2", "/etc/nginx/conf.d/a.conf"}
+	withDel, err := RenderNginx(cfg, nil, nil, "card")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withDel.Hash == base.Hash {
+		t.Fatal("hash unchanged by importDeleted")
+	}
+	want := []string{"/etc/nginx/conf.d/a.conf", "/etc/nginx/nginx.conf#2"}
+	if len(withDel.ImportDeleted) != len(want) {
+		t.Fatalf("cleaned keys %v, want %v", withDel.ImportDeleted, want)
+	}
+	for i := range want {
+		if withDel.ImportDeleted[i] != want[i] {
+			t.Fatalf("cleaned keys %v, want %v", withDel.ImportDeleted, want)
+		}
+	}
+	// Order of the same deletions must not matter: two UIs may send them
+	// differently and the hash has to stay identical.
+	cfg.ImportDeleted = []string{"/etc/nginx/nginx.conf#2", "/etc/nginx/conf.d/a.conf"}
+	again, err := RenderNginx(cfg, nil, nil, "card")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Hash != withDel.Hash {
+		t.Fatalf("hash depends on delete order: %s vs %s", withDel.Hash, again.Hash)
+	}
+}
+
 func TestRenderIncludesWSGRPCHTTP(t *testing.T) {
 	s := baseSite()
 	s.Listens = append(s.Listens, NginxListen{Port: 443, TLS: true, HTTP2: true})

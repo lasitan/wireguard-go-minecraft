@@ -50,6 +50,11 @@ type NginxConfig struct {
 	Version string `json:"version,omitempty"`
 	// Sites is the main branch of the UI: one server{} each.
 	Sites []NginxSite `json:"sites,omitempty"`
+	// ImportDeleted lists adopted sources (see NginxImportedSite.Source) the
+	// operator removed in the panel. They are imported once and belong to the
+	// project afterwards, so a deletion must survive every later sync instead of
+	// the source file being copied back in.
+	ImportDeleted []string `json:"importDeleted,omitempty"`
 }
 
 // NginxSite is one server{} block.
@@ -196,6 +201,9 @@ type DesiredNginx struct {
 	Acme *NginxAcme `json:"acme,omitempty"`
 	// AcmeDomains lists the auto-TLS sites that need a live certificate.
 	AcmeDomains []NginxAcmeRequest `json:"acmeDomains,omitempty"`
+	// ImportDeleted carries the adopted sources the operator deleted, so the card
+	// stops copying them in.
+	ImportDeleted []string `json:"importDeleted,omitempty"`
 }
 
 type DesiredNginxCert struct {
@@ -533,6 +541,7 @@ func RenderNginx(cfg *NginxConfig, certs map[string]NginxCert, acme *NginxAcme, 
 		return nil, err
 	}
 	out := &DesiredNginx{Enabled: cfg.Enabled, Files: map[string]string{}}
+	out.ImportDeleted = cleanImportKeys(cfg.ImportDeleted)
 	if !cfg.Enabled {
 		// Keep the hash stable so re-pushing a disabled config is a no-op.
 		out.Hash = hashFiles(nil, nil)
@@ -585,14 +594,39 @@ func RenderNginx(cfg *NginxConfig, certs map[string]NginxCert, acme *NginxAcme, 
 	out.Acme = acme
 	out.Files = files
 	out.Hash = hashFiles(files, out.Certs)
+	// A deleted adopted site changes nothing in Files, yet the card must rewrite
+	// its imported tree, so the deletion is part of the hash the agent compares.
+	if len(out.ImportDeleted) > 0 {
+		out.Hash += "-i" + hashStrings(out.ImportDeleted)
+	}
 	if len(out.AcmeDomains) > 0 {
 		seed := make([]string, 0, len(out.AcmeDomains))
 		for _, r := range out.AcmeDomains {
 			seed = append(seed, r.SiteID+"="+strings.Join(r.Domains, ","))
 		}
-		out.Hash = hashFiles(files, out.Certs) + "-" + hashStrings(seed)
+		out.Hash += "-" + hashStrings(seed)
 	}
 	return out, nil
+}
+
+// cleanImportKeys trims, dedupes and sorts the adopted sources an operator
+// deleted, so the rendered hash does not depend on the order the UI sent.
+func cleanImportKeys(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, k := range in {
+		k = strings.TrimSpace(k)
+		if k == "" || len(k) > 512 || seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func mergeDomains(dst, add []string) []string {

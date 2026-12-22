@@ -333,7 +333,13 @@ export type NginxSite = {
   locations?: NginxLocation[];
 };
 
-export type NginxConfig = { enabled: boolean; version?: string; sites?: NginxSite[] };
+export type NginxConfig = {
+  enabled: boolean;
+  version?: string;
+  sites?: NginxSite[];
+  /** Adopted sources deleted in the panel; they are never imported again. */
+  importDeleted?: string[];
+};
 
 export type NginxCert = {
   id: string;
@@ -379,8 +385,8 @@ export type NginxStatus = {
   siteError?: string;
 };
 
-/** One config file inherited from the machine's own nginx. Read-only: editing
- * happens in the original file, which stays the source of truth. */
+/** One config file inherited from the machine's own nginx. Imported once; it can
+ * be deleted in the panel, and then the source file is not copied in again. */
 export type NginxImportedSite = {
   name: string;
   source?: string;
