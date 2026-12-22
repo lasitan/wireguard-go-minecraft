@@ -121,6 +121,13 @@ function isManaged(m: NginxNode): boolean {
   return Boolean(m.nginx?.enabled);
 }
 
+/** Everything the card serves: the project's own sites plus the ones taken over. */
+function siteCount(m: NginxNode): number {
+  const gone = new Set((m.nginx?.importDeleted ?? []).map((k) => k.trim()));
+  const inherited = (m.status?.imported ?? []).filter((f) => !f.source || !gone.has(f.source));
+  return (m.nginx?.sites?.length ?? 0) + inherited.length;
+}
+
 export function NginxTreePanel({ onClose }: { onClose: () => void }) {
   const [view, setView] = useState<NginxView | null>(null);
   const [mode, setMode] = useState<Mode>("install");
@@ -493,7 +500,7 @@ function InstallView({
           卡片
           <Hint
             label="安装说明"
-            text="勾选后由该卡片安装 Nginx 并纳入纳管；机器上原有的 Nginx 会被接管——它的站点配置原样保留、继续对外服务，只是进程改由本面板启动。已纳管的卡片再勾选一次等于重新下发并重新同步原有配置。"
+            text="勾选后由该卡片安装 Nginx 并纳入纳管；机器上原有的 Nginx 会被接管，原有站点并入本项目的网站列表并继续对外服务，只是进程改由本面板启动。已纳管的卡片再勾选一次等于重新下发。"
           />
         </span>
         <span className="nginx-section-actions">
@@ -516,13 +523,7 @@ function InstallView({
               {m.status?.foreignFrom ? (
                 <span className="nginx-badge-with-hint">
                   <span className="nginx-badge is-idle">已有</span>
-                  <Hint label="已有 Nginx" text={`这台机器已自带 Nginx：${m.status.foreignFrom}。勾选安装会接管它，站点配置全部保留，系统服务停止后由本面板启动。`} />
-                </span>
-              ) : null}
-              {m.status?.imported?.length ? (
-                <span className="nginx-badge-with-hint">
-                  <span className="nginx-badge">原有 {m.status.imported.length}</span>
-                  <Hint label="原有配置" text="这些站点取自机器原来的 Nginx，已导入本项目，可在此删除；删除后不再导入。" />
+                  <Hint label="已有 Nginx" text={`这台机器已自带 Nginx：${m.status.foreignFrom}。勾选安装会接管它，原有站点全部并入本项目的网站列表，系统服务停止后由本面板启动。`} />
                 </span>
               ) : null}
               <StatusBadge mother={m} />
@@ -598,8 +599,7 @@ function TreeView({
                 <span className="nginx-label">
                   {m.name || m.id.slice(0, 8)}
                   <em className="nginx-row-meta">
-                    {m.address} · {m.nginx?.sites?.length ?? 0} 站点
-                    {m.status?.imported?.length ? ` · ${m.status.imported.length} 原有` : ""}
+                    {m.address} · {siteCount(m)} 站点
                   </em>
                 </span>
                 <StatusBadge mother={m} />
@@ -637,6 +637,12 @@ function ConfigView({
 }) {
   const sites = draft.sites ?? [];
   const reports = mother.status?.certs ?? [];
+  // Sites taken over from the machine's own nginx are listed as project sites, so
+  // there is one list to look at and one place to delete from. The card's wire
+  // status lags one reconcile behind a deletion, so the deleted keys are filtered
+  // here too: a row must disappear as soon as it is removed.
+  const gone = new Set((draft.importDeleted ?? []).map((k) => k.trim()));
+  const inherited = (mother.status?.imported ?? []).filter((f) => !f.source || !gone.has(f.source));
 
   const patchSite = (id: string, fn: (s: NginxSite) => NginxSite) => {
     onChange({ ...draft, sites: sites.map((s) => (s.id === id ? fn(s) : s)) });
@@ -673,6 +679,8 @@ function ConfigView({
       {mother.status?.error ? <p className="nginx-error">{mother.status.error}</p> : null}
       {mother.status?.siteError ? <p className="nginx-error">{mother.status.siteError}</p> : null}
 
+      {mother.status?.importError ? <p className="nginx-error">{mother.status.importError}</p> : null}
+
       <div className="nginx-section-head">
         <span className="nginx-section-title">
           网站列表
@@ -688,7 +696,7 @@ function ConfigView({
         </span>
       </div>
 
-      {sites.length === 0 ? <p className="nginx-hint">没有网站</p> : null}
+      {sites.length === 0 && inherited.length === 0 ? <p className="nginx-hint">没有网站</p> : null}
 
       <ul className="nginx-sites">
         {sites.map((s) => {
@@ -725,76 +733,38 @@ function ConfigView({
             </li>
           );
         })}
-      </ul>
-
-      <ImportedSites
-        status={mother.status}
-        deleted={draft.importDeleted ?? []}
-        onDelete={onDeleteImported}
-      />
-
-      <CertLibrary certs={certs} acme={acme} reports={reports} onChanged={onCertChanged} onRefresh={onCertChanged} />
-    </>
-  );
-}
-
-/**
- * Sites inherited from the machine's own nginx. They are imported once and then
- * belong to this project, so each one can be deleted here; a deletion is
- * remembered on the card and the source file is never copied back in.
- */
-function ImportedSites({
-  status,
-  deleted,
-  onDelete,
-}: {
-  status?: NginxStatus;
-  deleted: string[];
-  onDelete: (source: string) => void;
-}) {
-  // The card's wire status lags one reconcile behind a deletion, so the deleted
-  // keys are filtered here too: the row must disappear as soon as it is removed.
-  const gone = new Set(deleted.map((k) => k.trim()));
-  const list = (status?.imported ?? []).filter((f) => !f.source || !gone.has(f.source));
-  if (list.length === 0 && !status?.importError) return null;
-  return (
-    <>
-      <div className="nginx-section-head">
-        <span className="nginx-section-title">
-          原有配置
-          <Hint label="原有配置" text="这台机器上原有的 Nginx 站点，已导入本项目；删除后不再导入。" />
-        </span>
-      </div>
-      {status?.importError ? <p className="nginx-error">{status.importError}</p> : null}
-      <ul className="nginx-imported">
-        {list.map((f) => (
-          <li key={f.source || f.name} className={`nginx-imported-row${f.rejected ? " is-rejected" : ""}`}>
-            <span className="nginx-imported-name">{f.servers?.join(" ") || f.name}</span>
-            <span className="nginx-imported-meta">
-              {(f.ports ?? []).map((p) => `${p}${f.tls ? "s" : ""}`).join(" · ") || "无端口"}
-              {f.targets?.length ? ` → ${f.targets.join(" · ")}` : ""}
-            </span>
-            {f.rejected ? (
-              <span className="nginx-badge-with-hint">
-                <span className="nginx-badge is-error">未加载</span>
-                <Hint label="未加载原因" text={f.rejected} />
+        {inherited.map((f) => (
+          <li
+            key={f.source || f.name}
+            className={`nginx-site is-imported${f.rejected ? " is-rejected" : ""}`}
+          >
+            <div className="nginx-site-row">
+              <span className="nginx-imported-name">{f.servers?.join(" ") || f.name}</span>
+              <span className="nginx-imported-meta">
+                {(f.ports ?? []).map((p) => `${p}${f.tls ? "s" : ""}`).join(" · ") || "无端口"}
+                {f.targets?.length ? ` → ${f.targets.join(" · ")}` : ""}
               </span>
-            ) : (
-              <span className="nginx-badge">原有</span>
-            )}
-            <button
-              type="button"
-              className="nginx-icon-danger"
-              aria-label="删除"
-              disabled={!f.source}
-              onClick={() => f.source && onDelete(f.source)}
-            >
-              ✕
-            </button>
+              {f.rejected ? (
+                <span className="nginx-badge-with-hint">
+                  <span className="nginx-badge is-error">未加载</span>
+                  <Hint label="未加载原因" text={f.rejected} />
+                </span>
+              ) : null}
+              <button
+                type="button"
+                className="nginx-icon-danger"
+                aria-label="删除网站"
+                disabled={!f.source}
+                onClick={() => f.source && onDeleteImported(f.source)}
+              >
+                ✕
+              </button>
+            </div>
           </li>
         ))}
-        {list.length === 0 ? <li className="nginx-hint">没有配置</li> : null}
       </ul>
+
+      <CertLibrary certs={certs} acme={acme} reports={reports} onChanged={onCertChanged} onRefresh={onCertChanged} />
     </>
   );
 }
