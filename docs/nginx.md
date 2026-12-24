@@ -132,7 +132,15 @@ Agent 侧（`agent/nginx.go` + `agent/acme.go`）：
 
 **权限前置**：安装软件包、写 `/etc/lasitan`、绑 80/443、chown 临时目录都需要 root。`ensurePrivilege()` 在协调一开始就判断：root 直接用；非 root 但有免密 `sudo -n` 就走 sudo（`agent/nginx_priv_unix.go`）；两者都不行直接报「需要 root 权限」，而不是让 apt 回 `exit status 100`、nginx 回 `chown ... not permitted` 这种看起来无关的现象。
 
-**面板内提权**：报「需要 root 权限」时，面板会显示密码输入与「提权」按钮。`POST /api/nginx/sudo` 把密码通过控制帧 `TypeSudo` 直发那一张卡片（不落库、不写日志），agent 用 `sudo -S -v` 校验，成功后只留在内存里，之后所有特权命令改走 `sudo -S` 复用同一份密码；校验通过后 agent 立刻重跑上一次 nginx 协调并回传状态，不需要再点一次安装。进程重启即丢弃密码，不会长期驻留。
+**面板内提权**：报「需要 root 权限」时，面板会显示密码输入与「提权」按钮。`POST /api/nginx/sudo` 把密码通过控制帧 `TypeSudo` 直发那一张卡片（不落库、不写日志）。agent 的处理分三步：
+
+1. **验密码**：用 `sudo -S -p "" true` 真跑一条命令，而不是 `sudo -v`。`-v` 只写时间戳缓存，在按 tty 记账的机器上会「校验通过、后续命令全失败」。失败原因按 sudo 自己的话翻成一句短的：密码错误 / 账号没有 sudo 权限 / sudo 需要终端，不再一律报「密码错误」。
+2. **留住权限**：写 `/etc/sudoers.d/lasitan-cluster`（先用 `visudo -cf` 校验，避免一行写坏把整台机器的 sudo 弄废），内容是当前账号 `NOPASSWD: ALL` 加 `!requiretty`。这份东西只给权限，密码本身不落任何地方。之后 `sudo -n` 直接可用，重启也能自己爬回 root。
+3. **换成 root 进程**：nginx 纳管要直接写 `/etc/lasitan`、chown 临时目录、绑 80，不只是跑几条 sudo 命令，所以进程本身必须是 root。托管在 systemd 下就 `systemctl restart <当前单元>`（单元不带 `User=`，重启回来即 root，由服务管理器负责先停后起，不会和设备抢）；手工前台启动就 `sudo` 起一份自己的 root 副本，旧进程退出，副本延迟两秒再建设备与实例锁，避免抢 TUN 与锁文件。
+
+重启后新进程照常连主控，主控在握手应答后立即下发该卡片的配置，所以安装会自动继续，不需要再点一次「安装」。若某一步做不到（容器里没有 systemd、sudoers 目录被挂只读），agent 退回「只对单条命令提权」的老路径并就地重试，面板会照常显示状态。
+
+**单元必须以 root 运行**：`user` 单元或带 `User=` 的单元重启回来仍是普通用户，此时面板会再次报「需要 root 权限」，需要把 agent 改成系统服务运行。
 
 关闭/移除时 Agent 停止我们的实例、把目录改名为 `nginx.disabled`，不会 `rm` 掉现场；如果这台机器原本自带 nginx，还会把端口交回给系统服务（`systemctl start nginx` 等），并恢复它的开机自启动。
 

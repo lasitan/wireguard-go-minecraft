@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -140,6 +141,12 @@ func ConfigLoop(
 	boot *config.AgentBootstrap,
 	stop <-chan struct{},
 ) {
+	// A card that was elevated once keeps the right to run as root. Climb back
+	// before touching any device: nginx management writes /etc/lasitan itself,
+	// so a merely sudo-capable agent would still fail on permissions.
+	if err := elevateOnStart(); errors.Is(err, errReexecStarted) {
+		os.Exit(0)
+	}
 	ap := newApplier(dev, logger, iface, fwdPtr, fwdMu, boot.MasterURL)
 	counter := ipcounter.NewIPCounter()
 	dev.SetTrafficCounter(counter)

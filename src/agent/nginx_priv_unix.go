@@ -5,6 +5,7 @@ package agent
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/user"
@@ -71,9 +72,9 @@ func sudoPassword() string {
 	return sudoPass
 }
 
-// setSudoPassword validates a password typed in the panel with `sudo -v` and
-// keeps it in memory, so the agent can elevate itself from then on without
-// asking the operator again. Nothing is written to disk or logged.
+// setSudoPassword validates a password typed in the panel and keeps it in
+// memory, so the agent can elevate itself from then on without asking the
+// operator again. Nothing is written to disk or logged.
 func setSudoPassword(pw string) error {
 	pw = strings.TrimRight(pw, "\r\n")
 	if pw == "" {
@@ -86,17 +87,73 @@ func setSudoPassword(pw string) error {
 	if err != nil {
 		return errors.New("未找到 sudo")
 	}
-	cmd := exec.Command(path, "-S", "-p", "", "-v")
+	// Prove the password with a real command instead of `sudo -v`: -v only writes
+	// the timestamp cache, and on hosts using a per-tty cache it answers success
+	// while every command run through sudo still fails.
+	cmd := exec.Command(path, "-S", "-p", "", "true")
 	cmd.Stdin = strings.NewReader(pw + "\n")
 	var b bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &b, &b
 	if err := cmd.Run(); err != nil {
-		return errors.New("密码错误")
+		return sudoFailure(err, b.String())
 	}
 	sudoPassMu.Lock()
 	sudoPass = pw
 	sudoPassMu.Unlock()
+	// The earlier probes may have cached "no passwordless sudo" forever.
+	resetSudoProbe()
 	return nil
+}
+
+// resetSudoProbe forgets the cached passwordless-sudo answer. Called after the
+// password was accepted or a sudoers drop-in was written, because both change
+// what `sudo -n true` answers.
+func resetSudoProbe() {
+	sudoOnce = sync.Once{}
+	sudoBin = ""
+}
+
+// sudoFailure turns sudo's own answer into one short cause the panel can show.
+// Without this every rejection surfaced as "密码错误", including an account that
+// simply is not allowed to use sudo.
+func sudoFailure(err error, out string) error {
+	low := strings.ToLower(out)
+	switch {
+	case strings.Contains(low, "incorrect password"),
+		strings.Contains(low, "no password was provided"),
+		strings.Contains(low, "sorry, try again"):
+		return errors.New("密码错误")
+	case strings.Contains(low, "not in the sudoers"),
+		strings.Contains(low, "not allowed to run sudo"),
+		strings.Contains(low, "may not run sudo"):
+		return errors.New("账号没有 sudo 权限")
+	case strings.Contains(low, "no tty"),
+		strings.Contains(low, "askpass"):
+		return errors.New("sudo 需要终端")
+	case strings.Contains(low, "not found"):
+		return errors.New("未找到 sudo")
+	}
+	if line := firstLine(out); line != "" {
+		return errors.New(line)
+	}
+	return fmt.Errorf("sudo 失败: %v", err)
+}
+
+// firstLine is the first non-empty line of a command's output, with sudo's own
+// prefix removed and the length capped so it fits in a status line.
+func firstLine(s string) string {
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		line = strings.TrimPrefix(line, "sudo: ")
+		if r := []rune(line); len(r) > 80 {
+			line = string(r[:80])
+		}
+		return line
+	}
+	return ""
 }
 
 // privilegedCommand builds a command that runs with root rights: directly when

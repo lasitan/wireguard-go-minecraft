@@ -204,8 +204,12 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
         await PostNginxSudo(m.id, password);
       }
       setPassword("");
-      setNote("已提权");
-      window.setTimeout(() => void load(), 1500);
+      setNote("已提权，正在重试");
+      // Installing after elevation takes tens of seconds, and the agent restarts
+      // to keep root, so look again a few times instead of once.
+      for (const ms of [2000, 6000, 15000, 30000]) {
+        window.setTimeout(() => void load(), ms);
+      }
     } catch (e) {
       setErr((e as Error).message);
     } finally {

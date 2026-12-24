@@ -32,3 +32,11 @@ func forcedWorkerDirective() string { return "" }
 // setSudoPassword has nothing to do on Windows: the agent already runs as the
 // installing user.
 func setSudoPassword(string) error { return nil }
+
+// keepRoot and elevateOnStart exist so the shared control code compiles; Windows
+// already runs with the installing user's rights.
+func keepRoot() error { return nil }
+
+func elevateOnStart() error { return nil }
+
+var errReexecStarted = errors.New("re-exec started")

@@ -58,6 +58,13 @@ func Main() {
 		return
 	}
 
+	// Started as the root copy of an agent that just elevated itself: the
+	// unprivileged process is still on its way out and holds the interface, so
+	// give it a moment instead of racing it for the device.
+	if os.Getenv("LASITAN_ELEVATED") == "1" {
+		time.Sleep(2 * time.Second)
+	}
+
 	var foreground bool
 	var interfaceName string
 	if len(os.Args) < 2 || len(os.Args) > 3 {

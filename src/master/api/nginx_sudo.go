@@ -51,5 +51,9 @@ func (s *Server) handleNginxSudo(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": ack.Message})
 		return
 	}
+	// The card may have come back as a root process (the agent restarts itself to
+	// keep the privilege), so hand it the pending spec again instead of waiting
+	// for the next edit.
+	s.pushAll()
 	writeJSON(w, http.StatusOK, map[string]string{"message": ack.Message})
 }

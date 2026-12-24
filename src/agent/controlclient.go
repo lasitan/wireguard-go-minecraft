@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -189,12 +190,24 @@ func (c *wsClient) session(ctx context.Context, transport string, dial dialFunc)
 				return true, err
 			}
 			if ack.OK {
-				// Retry what root was needed for: the operator should see nginx
-				// come up without clicking install again.
-				go func() {
-					c.ap.retryNginx()
-					c.writeNginxStatus(sctx, l, c.ap.nginx.snapshot())
-				}()
+				// Keep the privilege instead of borrowing it per command: the
+				// agent is replaced by a root copy of itself, which reconnects and
+				// applies the pending config. Only when that is impossible does the
+				// old command-level elevation retry the work in place.
+				kept := keepRoot()
+				switch {
+				case errors.Is(kept, errReexecStarted):
+					fmt.Fprintf(os.Stderr, "lasitan-cluster: elevation done, exiting for the root copy\n")
+					os.Exit(0)
+				default:
+					if kept != nil {
+						fmt.Fprintf(os.Stderr, "lasitan-cluster: elevation kept for this process only: %v\n", kept)
+					}
+					go func() {
+						c.ap.retryNginx()
+						c.writeNginxStatus(sctx, l, c.ap.nginx.snapshot())
+					}()
+				}
 			}
 		}
 	}
