@@ -10,9 +10,10 @@ import (
 	"golang.zx2c4.com/wireguard/src/core"
 )
 
-// acmePolicy is what the UI needs to know about automatic certificates.
+// acmePolicy is what the UI needs to know about automatic certificates. The DNS
+// token is a secret, so the view only carries DNSReady.
 func (s *Server) acmePolicy() core.NginxAcme {
-	return s.store.AcmePolicy()
+	return s.store.AcmePolicy().Masked()
 }
 
 // nginxNodeView is one card as the nginx panel needs it: identity plus the
@@ -148,6 +149,11 @@ func (s *Server) handleNginxAcme(w http.ResponseWriter, r *http.Request) {
 		if err := readJSON(r, &body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
+		}
+		// An empty token means "keep the stored one": the browser never receives
+		// it back, so leaving the field blank must not wipe it.
+		if strings.TrimSpace(body.DNSToken) == "" {
+			body.DNSToken = s.store.AcmePolicy().DNSToken
 		}
 		p, err := core.NormalizeNginxAcme(body)
 		if err != nil {

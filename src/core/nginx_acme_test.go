@@ -1,6 +1,9 @@
 package core
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestNormalizeNginxAcmeDefaultsAndTrim(t *testing.T) {
 	got, err := NormalizeNginxAcme(NginxAcme{Enabled: true, Email: "  ops@example.com ", DirectoryURL: "  "})
@@ -55,5 +58,98 @@ func TestNormalizeNginxAcmeKeepsValidDirectory(t *testing.T) {
 	}
 	if got.DirectoryURL != "https://acme-staging-v02.api.letsencrypt.org/directory" {
 		t.Fatalf("directory url rewritten: %q", got.DirectoryURL)
+	}
+}
+
+func TestNormalizeNginxAcmeDNS(t *testing.T) {
+	got, err := NormalizeNginxAcme(NginxAcme{
+		Enabled:   true,
+		Challenge: "DNS",
+		DNSZone:   "ACME.Example.NET.",
+		DNSToken:  "  token-value  ",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.Challenge != "dns" || got.DNSZone != "acme.example.net" || got.DNSToken != "token-value" {
+		t.Fatalf("dns policy not normalised: %+v", got)
+	}
+	if !got.UsesDNS() {
+		t.Fatal("UsesDNS false for dns policy")
+	}
+	if got.DNSReady {
+		t.Fatal("DNSReady must be view-only")
+	}
+
+	// Default stays HTTP so existing installs are untouched.
+	plain, err := NormalizeNginxAcme(NginxAcme{Enabled: true})
+	if err != nil || plain.Challenge != "http" {
+		t.Fatalf("default challenge = %q, %v", plain.Challenge, err)
+	}
+}
+
+func TestNormalizeNginxAcmeDNSRejects(t *testing.T) {
+	cases := []struct {
+		name string
+		in   NginxAcme
+	}{
+		{"unknown challenge", NginxAcme{Challenge: "tls-alpn"}},
+		{"dns without zone", NginxAcme{Enabled: true, Challenge: "dns", DNSToken: "t"}},
+		{"dns without token", NginxAcme{Enabled: true, Challenge: "dns", DNSZone: "acme.example.net"}},
+		{"zone too shallow", NginxAcme{Enabled: true, Challenge: "dns", DNSZone: "acme", DNSToken: "t"}},
+		{"zone with underscore", NginxAcme{Enabled: true, Challenge: "dns", DNSZone: "acme_x.example.net", DNSToken: "t"}},
+		{"zone with hyphen edge", NginxAcme{Enabled: true, Challenge: "dns", DNSZone: "-acme.example.net", DNSToken: "t"}},
+		{"token with space", NginxAcme{Enabled: true, Challenge: "dns", DNSZone: "acme.example.net", DNSToken: "bad token"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := NormalizeNginxAcme(c.in); err == nil {
+				t.Fatalf("expected error for %+v", c.in)
+			}
+		})
+	}
+}
+
+func TestMaskedAcmeHidesToken(t *testing.T) {
+	p := NginxAcme{DNSToken: "secret", Challenge: "dns"}.Masked()
+	if p.DNSToken != "" || !p.DNSReady {
+		t.Fatalf("masked policy leaked token: %+v", p)
+	}
+}
+
+// DNS-01 needs no :80 catch-all and no webroot locations, so a card on a
+// delegated zone stops opening a port it never uses.
+func TestRenderAcmeDNSSkipsHTTPChallenge(t *testing.T) {
+	cfg := &NginxConfig{Enabled: true, Sites: []NginxSite{{
+		ID:      "s1",
+		Name:    "a.example.com",
+		Enabled: true,
+		Listens: []NginxListen{{Port: 443, TLS: true}},
+		TLS:     &NginxTLS{Auto: true},
+		WS:      NginxWS{},
+		GRPC:    NginxGRPC{},
+		HTTP:    NginxHTTP{},
+	}}}
+	dns := &NginxAcme{Enabled: true, Challenge: "dns", DNSZone: "acme.example.net", DNSToken: "t"}
+	out, err := RenderNginx(cfg, nil, dns, "card1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := out.Files[NginxConf]
+	if strings.Contains(main, "acme-challenge") || strings.Contains(main, "default_server") {
+		t.Fatalf("dns mode still renders the http-01 catch-all:\n%s", main)
+	}
+	site := out.Files[NginxSitesDir+"/s1.conf"]
+	if strings.Contains(site, "acme-challenge") {
+		t.Fatalf("dns mode still renders the webroot location:\n%s", site)
+	}
+
+	http := &NginxAcme{Enabled: true}
+	out, err = RenderNginx(cfg, nil, http, "card1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.Files[NginxConf], "default_server") {
+		t.Fatal("http mode lost its catch-all")
 	}
 }

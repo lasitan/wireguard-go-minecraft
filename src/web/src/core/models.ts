@@ -358,6 +358,13 @@ export type NginxAcmePolicy = {
   email?: string;
   directoryUrl?: string;
   renewBeforeDays?: number;
+  /** "http" or "dns"; dns validates through the CNAME delegation zone. */
+  challenge?: string;
+  dnsZone?: string;
+  /** Write-only: never sent to the browser, only posted when changed. */
+  dnsToken?: string;
+  /** True when master already holds a DNS token. */
+  dnsReady?: boolean;
 };
 
 export type NginxStatus = {

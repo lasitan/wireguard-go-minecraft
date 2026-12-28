@@ -26,8 +26,8 @@ import (
 
 // The certificate library is read-only for admins: certificates are obtained
 // here, on the card that actually terminates TLS, and then mirrored up to
-// Master so the UI can download or delete them. HTTP-01 validation must hit the
-// card's :80, which is why issuance cannot live on Master.
+// Master so the UI can download or delete them. Validation runs from the card:
+// HTTP-01 answers on its :80, DNS-01 writes a TXT into the delegation zone.
 //
 // Renewal is driven by reconcile: Master pushes the auto-TLS domain set, this
 // side checks expiry, re-issues when the certificate is inside the renewal
@@ -36,6 +36,9 @@ import (
 const (
 	acmeAcctDir     = "/var/lib/lasitan-acme"
 	acmeHTTPTimeout = 2 * time.Minute
+	// DNS-01 waits for propagation at the public resolver, so the order needs a
+	// longer budget than the file-and-listen HTTP path.
+	acmeDNSTimeout  = 6 * time.Minute
 	acmePlaceholder = 7 * 24 * time.Hour
 )
 
@@ -101,7 +104,11 @@ func (a *acmeIssuer) ensure(reqs []core.NginxAcmeRequest, acmeOn bool) ([]core.N
 			continue
 		}
 		if needIssue {
-			ctx, cancel := context.WithTimeout(context.Background(), acmeHTTPTimeout)
+			budget := acmeHTTPTimeout
+			if a.policy.UsesDNS() {
+				budget = acmeDNSTimeout
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), budget)
 			err := a.issue(ctx, req.Domains, certPath, keyPath)
 			cancel()
 			if err != nil {
@@ -171,23 +178,40 @@ func (a *acmeIssuer) issue(ctx context.Context, domains []string, certPath, keyP
 		if authz.Status == acme.StatusValid {
 			continue
 		}
+		useDNS := a.policy.UsesDNS()
 		var chal *acme.Challenge
 		for _, c := range authz.Challenges {
-			if c.Type == "http-01" {
+			if useDNS && c.Type == "dns-01" {
+				chal = c
+				break
+			}
+			if !useDNS && c.Type == "http-01" {
 				chal = c
 				break
 			}
 		}
 		if chal == nil {
-			return fmt.Errorf("acme: %s offers no http-01 challenge", authz.Identifier.Value)
+			kind := "http-01"
+			if useDNS {
+				kind = "dns-01"
+			}
+			return fmt.Errorf("acme: %s offers no %s challenge", authz.Identifier.Value, kind)
 		}
-		resp, err := client.HTTP01ChallengeResponse(chal.Token)
-		if err != nil {
-			return fmt.Errorf("acme challenge: %w", err)
-		}
-		stop, err := serveChallenge(chal.Token, resp)
-		if err != nil {
-			return fmt.Errorf("acme challenge serve: %w", err)
+		var stop func()
+		if useDNS {
+			stop, err = a.publishDNS(ctx, client, chal, authz.Identifier.Value)
+			if err != nil {
+				return err
+			}
+		} else {
+			resp, rerr := client.HTTP01ChallengeResponse(chal.Token)
+			if rerr != nil {
+				return fmt.Errorf("acme challenge: %w", rerr)
+			}
+			stop, err = serveChallenge(chal.Token, resp)
+			if err != nil {
+				return fmt.Errorf("acme challenge serve: %w", err)
+			}
 		}
 		if _, err := client.Accept(ctx, chal); err != nil {
 			stop()

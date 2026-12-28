@@ -45,7 +45,10 @@ nginx 不是全局配置，而是**每张卡片各一份**：
 
 证书库**不再接受手工粘贴**，只有两条操作：**下载**（zip）和**删除**。证书来自卡片自己的内置 ACME 客户端。
 
-为什么签发在卡片而不是 Master：HTTP-01 校验必须打到**真正提供该域名服务**的机器，也就是装 nginx 的那张卡片。Master 只保存策略与结果。
+为什么签发在卡片而不是 Master：证书私钥只在终止 TLS 的那张卡片上，Master 只保存策略与结果。验证方式有两种：
+
+- **HTTP-01**（默认）：校验请求打在真正提供该域名服务的卡片 :80 上。
+- **DNS-01 + DCV 委派**：站点侧只放一条 CNAME，`_acme-challenge.example.com → example.com.<委派区>`，所有校验 TXT 都写进同一个委派区（Cloudflare），由卡片调 Cloudflare API 下发。站点不必开 80，适合 80 被占或整站只跑 443 的机器。
 
 流程：
 
@@ -53,29 +56,42 @@ nginx 不是全局配置，而是**每张卡片各一份**：
 flowchart LR
   A[站点勾选 自动申请并续期] --> B[RenderNginx 生成 AcmeDomains]
   B --> C[卡片 reconcile 前 ensureCerts]
-  C -->|即将到期或缺失| D[acme.Client 下单 HTTP-01]
-  D --> E[写 /etc/lasitan/nginx/acme/.well-known/acme-challenge/token]
-  E --> F[nginx 或临时 :80 监听应答]
-  F --> G[写 certs/acme/<primary>.crt|.key]
-  G --> H[NginxStatus.certs 上报]
-  H --> I[Master upsert 证书库 source=acme]
+  C -->|即将到期或缺失| D{验证方式}
+  D -->|HTTP-01| E[写 webroot 或临时 :80 监听]
+  D -->|DNS-01 委派| F[Cloudflare 在委派区建 TXT]
+  F --> G[公网解析可见后应答]
+  E --> H[写 certs/acme/<primary>.crt|.key]
+  G --> H
+  H --> I[NginxStatus.certs 上报]
+  I --> J[Master upsert 证书库 source=acme]
 ```
 
 关键点：
 
 - **路径约定**：`core.AcmeCertBase(domain)` = `/etc/lasitan/nginx/certs/acme/<primary>`；Master 渲染配置时也按同一函数取路径，两边不会漂移。
-- **webroot**：`/etc/lasitan/nginx/acme`。开启 ACME 时主配置会加一个 `listen 80 default_server` 的兜底 server，且每个站点块都插入 `location ^~ /.well-known/acme-challenge/`，所以无论请求落到哪个块都能过关。首次签发时 nginx 可能还没起来，`serveChallenge()` 会额外尝试临时占用 `:80`。
-- **续期窗口**：`renewBeforeDays`（默认 30，上限 90，卡片侧同样按 89 天硬上限收敛）。每次 reconcile 都会检查到期时间，进入窗口就重新签发；续期成功会强制 reload。
+- **webroot 只属于 HTTP-01**：`/etc/lasitan/nginx/acme`。HTTP-01 时主配置加一个 `listen 80 default_server` 的兜底 server，每个站点块插入 `location ^~ /.well-known/acme-challenge/`；**DNS-01 时这两处都不渲染**，卡片不再为校验开 80。首次签发时 nginx 可能还没起来，`serveChallenge()` 会额外尝试临时占用 `:80`。
+- **DCV 委派约定**：TXT 落在 `<域名>.<委派区>`（如 `a.example.com.acme.example.net`）。卡片先查 `_acme-challenge.<域名>` 的真实 CNAME：指向委派区内就按真实目标写；没配 CNAME 就按上面的约定名写；指到委派区以外则直接报错，不往错区里写。写完用 `1.1.1.1` 轮询到 TXT 可见才应答校验，校验完成后按记录 id 删除。
+- **令牌是密文**：Cloudflare API Token（只需该委派区的 `Zone.DNS` 编辑权限）存在 Master 的 `meta` 里，随策略下发给卡片；`GET /api/nginx` 只回 `dnsReady`，永远不回 token。面板留空保存表示沿用已存 token，不会被清掉。
+- **续期窗口**：`renewBeforeDays`（默认 30，上限 90，卡片侧同样按 89 天硬上限收敛）。每次 reconcile 都会检查到期时间，进入窗口就重新签发；续期成功会强制 reload。DNS-01 的订单预算放宽到 6 分钟，等传播用。
 - **失败降级**：签发失败时若本地没有证书，会写一张 7 天自签证书，让 `nginx -t` 能过、站点能起，同时把错误写进 `NginxStatus.certs[].error` 并在面板上显示。ACME 出错**不会**让隧道 revision 失败。
 - **删除语义**：证书被任何站点引用（无论手动还是自动）时拒绝删除。想停掉某域名，先把站点的「自动申请并续期」关掉，再删证书。
 - **账号**：每张卡片在 `/var/lib/lasitan-acme/account.key` 保留一个 ACME 账号（ECDSA P-256），首次签发时自动注册。
 - **策略来源与优先级**（`lasitan-cluster-master.json`）：
 
 ```json
-"acme": { "enabled": true, "email": "ops@example.com", "renewBeforeDays": 30 }
+"acme": {
+  "enabled": true,
+  "email": "ops@example.com",
+  "renewBeforeDays": 30,
+  "challenge": "dns",
+  "dnsZone": "acme.example.net",
+  "dnsToken": "<cloudflare api token>"
+}
 ```
 
-  面板保存过的策略写在 Master 的 `meta` 表（键 `nginx_acme`），重启后仍然生效，`master.json` 只作为**首次启动的种子**（`store.SeedAcmePolicy`），不会再覆盖面板里的值。写入走 `PUT /api/nginx/acme`，落库前由 `core.NormalizeNginxAcme` 收口：邮箱必须像地址，目录地址必须是 http/https 且带主机，续期天数 1–90、留空按 30。校验失败直接 400，不会把半截策略推给卡片。
+  `challenge` 留空或 `http` 走 HTTP-01，`dns` 走上面的委派流程。
+
+  面板保存过的策略写在 Master 的 `meta` 表（键 `nginx_acme`），重启后仍然生效，`master.json` 只作为**首次启动的种子**（`store.SeedAcmePolicy`），不会再覆盖面板里的值。写入走 `PUT /api/nginx/acme`，落库前由 `core.NormalizeNginxAcme` 收口：邮箱必须像地址，目录地址必须是 http/https 且带主机，续期天数 1–90、留空按 30；DNS-01 时委派区必须是两段以上的合法域名，启用状态下必须有 token（留空则沿用已存的）。校验失败直接 400，不会把半截策略推给卡片。
 
 `directoryUrl` 可指向测试 CA（如 Pebble / staging），留空走 Let's Encrypt 生产环境。
 
@@ -91,7 +107,7 @@ Mesh node.nginx ──RenderNginx()──> DesiredNginx{Enabled,Hash,Files{path:
         /etc/lasitan/nginx/sites/<siteID>.conf
         /etc/lasitan/nginx/certs/<certID>.crt|.key      （旧的手动证书）
         /etc/lasitan/nginx/certs/acme/<domain>.crt|.key （卡片自签/ACME）
-        /etc/lasitan/nginx/acme/.well-known/acme-challenge/<token>
+        /etc/lasitan/nginx/acme/.well-known/acme-challenge/<token> （仅 HTTP-01）
 ```
 
 Agent 侧（`agent/nginx.go` + `agent/acme.go`）：
@@ -179,9 +195,9 @@ Agent 侧（`agent/nginx.go` + `agent/acme.go`）：
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/nginx` | `{nodes:[{id,name,cluster,address,listenPort,online,disabled,mother,nginx,status}], certs:[...], acme:{enabled,email,directoryUrl,renewBeforeDays}}` |
+| GET | `/api/nginx` | `{nodes:[{id,name,cluster,address,listenPort,online,disabled,mother,nginx,status}], certs:[...], acme:{enabled,email,directoryUrl,renewBeforeDays,challenge,dnsZone,dnsReady}}`；`dnsToken` 永不回传 |
 | PUT | `/api/nginx/node?id=` | 写入该卡片配置并 `pushAll()`；`{enabled:false}` = 停止并清理 |
-| PUT | `/api/nginx/acme` | 写入全局 ACME 策略，`NormalizeNginxAcme` 校验后落库并 `pushAll()`，返回整份视图 |
+| PUT | `/api/nginx/acme` | 写入全局 ACME 策略，`NormalizeNginxAcme` 校验后落库并 `pushAll()`，返回整份视图；`dnsToken` 留空表示沿用已存的 |
 | DELETE | `/api/nginx/node?id=` | 清空站点并停用（等价于写入 `{enabled:false}`） |
 | GET | `/api/nginx/certs?id=` | 下载 zip：`fullchain.pem` + `privkey.pem` + `README.txt` |
 | DELETE | `/api/nginx/certs?id=` | 仍被任何站点引用时拒绝删除 |

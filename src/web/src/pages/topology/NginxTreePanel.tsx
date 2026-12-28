@@ -1346,12 +1346,14 @@ function AcmeSettings({
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<NginxAcmePolicy>(acme);
+  const [token, setToken] = useState("");
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
   // A refresh must not overwrite what is being typed, but it has to land once
-  // the operator is not editing anymore.
+  // the operator is not editing anymore. The token never comes back from the
+  // server, so it is kept out of the synced draft.
   useEffect(() => {
     if (dirty) return;
     setDraft({
@@ -1359,8 +1361,12 @@ function AcmeSettings({
       email: acme.email,
       directoryUrl: acme.directoryUrl,
       renewBeforeDays: acme.renewBeforeDays,
+      challenge: acme.challenge,
+      dnsZone: acme.dnsZone,
     });
-  }, [acme.enabled, acme.email, acme.directoryUrl, acme.renewBeforeDays, dirty]);
+  }, [acme.enabled, acme.email, acme.directoryUrl, acme.renewBeforeDays, acme.challenge, acme.dnsZone, dirty]);
+
+  const dns = (draft.challenge ?? "http") === "dns";
 
   function edit(patch: Partial<NginxAcmePolicy>) {
     setDraft((d) => ({ ...d, ...patch }));
@@ -1377,8 +1383,12 @@ function AcmeSettings({
         email: (draft.email ?? "").trim(),
         directoryUrl: (draft.directoryUrl ?? "").trim(),
         renewBeforeDays: Number(draft.renewBeforeDays) || 0,
+        challenge: draft.challenge ?? "http",
+        dnsZone: (draft.dnsZone ?? "").trim(),
+        dnsToken: token.trim(),
       });
       setDirty(false);
+      setToken("");
       onSaved(next);
     } catch (e) {
       setErr((e as Error).message);
@@ -1429,6 +1439,44 @@ function AcmeSettings({
                 onChange={(e) => edit({ directoryUrl: e.target.value })}
               />
             </Field>
+            <Field label="验证方式" hint="DNS-01 委派：站点只放一条 CNAME 到委派区，TXT 全写进委派区，站点不用开 80 端口。">
+              <select
+                className="nginx-input"
+                value={draft.challenge ?? "http"}
+                onChange={(e) => edit({ challenge: e.target.value })}
+              >
+                <option value="http">HTTP-01</option>
+                <option value="dns">DNS-01 委派</option>
+              </select>
+            </Field>
+            {dns ? (
+              <>
+                <Field label="委派区" hint="Cloudflare 上的委派区，TXT 落在「域名.委派区」，站点侧配 _acme-challenge 的 CNAME 指向这里。">
+                  <input
+                    className="nginx-input"
+                    value={draft.dnsZone ?? ""}
+                    onChange={(e) => edit({ dnsZone: e.target.value })}
+                  />
+                </Field>
+                <Field
+                  label="API Token"
+                  hint="Cloudflare API Token，权限只需 Zone.DNS 编辑该委派区。留空保存则沿用已存 Token。"
+                >
+                  <input
+                    className="nginx-input"
+                    type="password"
+                    autoComplete="off"
+                    placeholder={acme.dnsReady ? "已保存" : ""}
+                    value={token}
+                    onChange={(e) => {
+                      setToken(e.target.value);
+                      setDirty(true);
+                      setErr("");
+                    }}
+                  />
+                </Field>
+              </>
+            ) : null}
           </div>
           <div className="nginx-acme-actions">
             <button type="button" className="nginx-apply" disabled={busy || !dirty} onClick={() => void save()}>

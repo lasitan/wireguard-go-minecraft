@@ -99,6 +99,33 @@ type NginxAcme struct {
 	Email           string `json:"email,omitempty"`
 	DirectoryURL    string `json:"directoryUrl,omitempty"`
 	RenewBeforeDays int    `json:"renewBeforeDays,omitempty"`
+	// Challenge is the validation method: "http" (default) or "dns". DNS-01
+	// runs against a CNAME delegation zone, so the served domain never has to
+	// expose :80 for the challenge.
+	Challenge string `json:"challenge,omitempty"`
+	// DNSZone is the DCV delegation zone. Every domain publishes its TXT at
+	// <domain>.<DNSZone>; the customer zone only carries one CNAME.
+	DNSZone string `json:"dnsZone,omitempty"`
+	// DNSToken is the Cloudflare API token allowed to edit DNSZone. It is a
+	// secret: the UI only ever sees DNSReady, never the token itself.
+	DNSToken string `json:"dnsToken,omitempty"`
+	// DNSReady tells the UI a token is stored, without handing it back.
+	DNSReady bool `json:"dnsReady,omitempty"`
+}
+
+// UsesDNS reports whether certificates are validated through the delegated
+// zone instead of HTTP-01.
+func (p NginxAcme) UsesDNS() bool {
+	return strings.EqualFold(strings.TrimSpace(p.Challenge), "dns")
+}
+
+// Masked drops the DNS token before the policy leaves for the browser.
+func (p NginxAcme) Masked() NginxAcme {
+	if p.DNSToken != "" {
+		p.DNSReady = true
+	}
+	p.DNSToken = ""
+	return p
 }
 
 // NginxAcmeRequest asks one card to hold a valid certificate for Domains.
@@ -271,7 +298,20 @@ func NormalizeNginxAcme(p NginxAcme) (NginxAcme, error) {
 		Email:           strings.TrimSpace(p.Email),
 		DirectoryURL:    strings.TrimSpace(p.DirectoryURL),
 		RenewBeforeDays: p.RenewBeforeDays,
+		DNSZone:         strings.TrimPrefix(strings.TrimSpace(p.DNSZone), "."),
+		DNSToken:        strings.TrimSpace(p.DNSToken),
 	}
+	out.DNSZone = strings.TrimSuffix(strings.ToLower(out.DNSZone), ".")
+	switch strings.ToLower(strings.TrimSpace(p.Challenge)) {
+	case "", "http":
+		out.Challenge = "http"
+	case "dns":
+		out.Challenge = "dns"
+	default:
+		return out, fmt.Errorf("challenge %q is neither http nor dns", p.Challenge)
+	}
+	// DNSReady is view-only: it is set by Masked, never stored.
+	out.DNSReady = false
 	if out.Email != "" {
 		at := strings.IndexByte(out.Email, '@')
 		if at <= 0 || at == len(out.Email)-1 || strings.ContainsAny(out.Email, " \t\r\n") || !strings.Contains(out.Email[at:], ".") {
@@ -287,6 +327,22 @@ func NormalizeNginxAcme(p NginxAcme) (NginxAcme, error) {
 			return out, fmt.Errorf("directory url must be an http or https address")
 		}
 	}
+	if out.Challenge == "dns" {
+		if out.DNSZone != "" {
+			if err := ValidateDNSZone(out.DNSZone); err != nil {
+				return out, err
+			}
+		} else if out.Enabled {
+			return out, fmt.Errorf("dns challenge needs a delegation zone")
+		}
+		if out.DNSToken != "" {
+			if len(out.DNSToken) > 200 || strings.ContainsAny(out.DNSToken, " \t\r\n") {
+				return out, fmt.Errorf("dns token is not usable")
+			}
+		} else if out.Enabled {
+			return out, fmt.Errorf("dns challenge needs an api token")
+		}
+	}
 	if out.RenewBeforeDays == 0 {
 		out.RenewBeforeDays = DefaultAcmeRenewDays
 	}
@@ -294,6 +350,33 @@ func NormalizeNginxAcme(p NginxAcme) (NginxAcme, error) {
 		return out, fmt.Errorf("renew before days must be between 1 and 90")
 	}
 	return out, nil
+}
+
+// ValidateDNSZone accepts a plain delegation zone: lowercase labels of letters,
+// digits and hyphens, at least two of them. Wildcards and underscores are
+// refused because the TXT record is built as <domain>.<zone>.
+func ValidateDNSZone(zone string) error {
+	if zone == "" || len(zone) > 253 {
+		return fmt.Errorf("delegation zone %q is empty or too long", zone)
+	}
+	labels := strings.Split(zone, ".")
+	if len(labels) < 2 {
+		return fmt.Errorf("delegation zone %q needs at least two labels", zone)
+	}
+	for _, l := range labels {
+		if l == "" || len(l) > 63 {
+			return fmt.Errorf("delegation zone %q has an empty or too long label", zone)
+		}
+		if l[0] == '-' || l[len(l)-1] == '-' {
+			return fmt.Errorf("delegation zone %q has a label starting or ending with a hyphen", zone)
+		}
+		for _, r := range l {
+			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
+				return fmt.Errorf("delegation zone %q has an illegal character", zone)
+			}
+		}
+	}
+	return nil
 }
 
 // ValidateNginxConfig rejects values that could break (or inject into) the
@@ -589,7 +672,10 @@ func RenderNginx(cfg *NginxConfig, certs map[string]NginxCert, acme *NginxAcme, 
 
 	files := map[string]string{}
 	acmeOn := acme != nil && acme.Enabled
-	files[NginxConf] = renderNginxMain(nodeLabel, acmeOn)
+	// HTTP-01 needs the catch-all and the webroot locations; DNS-01 through a
+	// delegation zone needs neither, so the card stops opening :80 for nothing.
+	http01 := acmeOn && !acme.UsesDNS()
+	files[NginxConf] = renderNginxMain(nodeLabel, http01)
 
 	used := map[string]bool{}
 	auto := map[string][]string{}
@@ -616,7 +702,7 @@ func RenderNginx(cfg *NginxConfig, certs map[string]NginxCert, acme *NginxAcme, 
 				used[s.TLS.CertID] = true
 			}
 		}
-		files[NginxSitesDir+"/"+NginxFileName(s.ID, 64)+".conf"] = renderNginxSite(s, acmeOn)
+		files[NginxSitesDir+"/"+NginxFileName(s.ID, 64)+".conf"] = renderNginxSite(s, http01)
 	}
 	for id := range used {
 		c, ok := certs[id]
@@ -717,7 +803,7 @@ func hashFiles(files map[string]string, certs []DesiredNginxCert) string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-func renderNginxMain(nodeLabel string, acme bool) string {
+func renderNginxMain(nodeLabel string, http01 bool) string {
 	var b strings.Builder
 	b.WriteString("# managed by lasitan-cluster — do not edit by hand\n")
 	if nodeLabel != "" {
@@ -771,7 +857,7 @@ http {
     # vhosts adopted from this machine's own nginx; served unchanged
     include ` + NginxImportedDir + `/*.conf;
 `)
-	if acme {
+	if http01 {
 		// Catch-all on :80 so HTTP-01 works before (and independent of) any
 		// site: the ACME client drops tokens under NginxAcmeWebroot.
 		// It must stay inside `http`: a bare `server` at the top level is
@@ -794,11 +880,11 @@ http {
 	return b.String()
 }
 
-func renderNginxSite(s NginxSite, acme bool) string {
+func renderNginxSite(s NginxSite, http01 bool) string {
 	var b strings.Builder
 	b.WriteString("# site: " + sanitize(s.Name, 253) + " (" + sanitize(s.ID, 64) + ")\n")
 	b.WriteString("server {\n")
-	if acme {
+	if http01 {
 		// Same webroot as the catch-all: a request for this host may land in
 		// this block instead of the default server.
 		b.WriteString("    location ^~ /.well-known/acme-challenge/ { root " + NginxAcmeWebroot + "; default_type text/plain; }\n")
