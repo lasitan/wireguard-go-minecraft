@@ -17,6 +17,8 @@ nginx 不是全局配置，而是**每张卡片各一份**：
 2. **卡片（树杈）** —— 只列已纳管的卡片，按 `cluster`（有则用）或子网前缀分组，右侧显示状态徽标（`v1.24.x` / 未运行 / 错误）。
 3. **配置（单卡片）** —— 「网站列表」是主岔，每个网站可展开编辑。
 
+面板顶部有一块全局 **ACME** 折叠区（启用 / 邮箱 / 目录地址 / 提前续期天数），不单独开页面：入口就是底栏 dock 的 Nginx，ACME 策略与纳管界面同一屏，省掉“管理域名”那层跳转。保存即写入 Master 并 `pushAll()`，所有卡片下一次协调就拿到新策略。
+
 ## 3. 配置项
 
 | 位置 | 字段 | 落到的 nginx 指令 |
@@ -63,15 +65,17 @@ flowchart LR
 
 - **路径约定**：`core.AcmeCertBase(domain)` = `/etc/lasitan/nginx/certs/acme/<primary>`；Master 渲染配置时也按同一函数取路径，两边不会漂移。
 - **webroot**：`/etc/lasitan/nginx/acme`。开启 ACME 时主配置会加一个 `listen 80 default_server` 的兜底 server，且每个站点块都插入 `location ^~ /.well-known/acme-challenge/`，所以无论请求落到哪个块都能过关。首次签发时 nginx 可能还没起来，`serveChallenge()` 会额外尝试临时占用 `:80`。
-- **续期窗口**：`renewBeforeDays`（默认 30，上限 89）。每次 reconcile 都会检查到期时间，进入窗口就重新签发；续期成功会强制 reload。
+- **续期窗口**：`renewBeforeDays`（默认 30，上限 90，卡片侧同样按 89 天硬上限收敛）。每次 reconcile 都会检查到期时间，进入窗口就重新签发；续期成功会强制 reload。
 - **失败降级**：签发失败时若本地没有证书，会写一张 7 天自签证书，让 `nginx -t` 能过、站点能起，同时把错误写进 `NginxStatus.certs[].error` 并在面板上显示。ACME 出错**不会**让隧道 revision 失败。
 - **删除语义**：证书被任何站点引用（无论手动还是自动）时拒绝删除。想停掉某域名，先把站点的「自动申请并续期」关掉，再删证书。
 - **账号**：每张卡片在 `/var/lib/lasitan-acme/account.key` 保留一个 ACME 账号（ECDSA P-256），首次签发时自动注册。
-- **Master 配置**（`lasitan-cluster-master.json`）：
+- **策略来源与优先级**（`lasitan-cluster-master.json`）：
 
 ```json
 "acme": { "enabled": true, "email": "ops@example.com", "renewBeforeDays": 30 }
 ```
+
+  面板保存过的策略写在 Master 的 `meta` 表（键 `nginx_acme`），重启后仍然生效，`master.json` 只作为**首次启动的种子**（`store.SeedAcmePolicy`），不会再覆盖面板里的值。写入走 `PUT /api/nginx/acme`，落库前由 `core.NormalizeNginxAcme` 收口：邮箱必须像地址，目录地址必须是 http/https 且带主机，续期天数 1–90、留空按 30。校验失败直接 400，不会把半截策略推给卡片。
 
 `directoryUrl` 可指向测试 CA（如 Pebble / staging），留空走 Let's Encrypt 生产环境。
 
@@ -177,6 +181,7 @@ Agent 侧（`agent/nginx.go` + `agent/acme.go`）：
 | --- | --- | --- |
 | GET | `/api/nginx` | `{nodes:[{id,name,cluster,address,listenPort,online,disabled,mother,nginx,status}], certs:[...], acme:{enabled,email,directoryUrl,renewBeforeDays}}` |
 | PUT | `/api/nginx/node?id=` | 写入该卡片配置并 `pushAll()`；`{enabled:false}` = 停止并清理 |
+| PUT | `/api/nginx/acme` | 写入全局 ACME 策略，`NormalizeNginxAcme` 校验后落库并 `pushAll()`，返回整份视图 |
 | DELETE | `/api/nginx/node?id=` | 清空站点并停用（等价于写入 `{enabled:false}`） |
 | GET | `/api/nginx/certs?id=` | 下载 zip：`fullchain.pem` + `privkey.pem` + `README.txt` |
 | DELETE | `/api/nginx/certs?id=` | 仍被任何站点引用时拒绝删除 |

@@ -12,12 +12,7 @@ import (
 
 // acmePolicy is what the UI needs to know about automatic certificates.
 func (s *Server) acmePolicy() core.NginxAcme {
-	return core.NginxAcme{
-		Enabled:         s.cfg.ACME.Enabled,
-		Email:           s.cfg.ACME.Email,
-		DirectoryURL:    s.cfg.ACME.DirectoryURL,
-		RenewBeforeDays: s.cfg.ACME.RenewBeforeDays,
-	}
+	return s.store.AcmePolicy()
 }
 
 // nginxNodeView is one card as the nginx panel needs it: identity plus the
@@ -127,6 +122,40 @@ func (s *Server) handleNginxNode(w http.ResponseWriter, r *http.Request) {
 		// storing a disabled empty config makes the teardown explicit.
 		if err := s.store.PutNodeNginx(id, &core.NginxConfig{Enabled: false}); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		s.pushAll()
+		view, err := s.nginxView()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleNginxAcme stores the global automatic-certificate policy. The picture
+// shows the result so the panel can re-render from one response.
+func (s *Server) handleNginxAcme(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	switch r.Method {
+	case http.MethodPut, http.MethodPost:
+		var body core.NginxAcme
+		if err := readJSON(r, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		p, err := core.NormalizeNginxAcme(body)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := s.store.SaveAcmePolicy(p); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
 		s.pushAll()

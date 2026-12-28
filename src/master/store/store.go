@@ -24,6 +24,7 @@ const (
 	metaDefaultIface  = "default_iface"
 	metaDefaultPoll   = "default_poll"
 	metaTransportJSON = "transport_json"
+	metaACME          = "nginx_acme"
 )
 
 type Store struct {
@@ -37,6 +38,9 @@ type Store struct {
 	// acme is the built-in ACME policy pushed with every nginx spec. Cards do
 	// the issuance, so this is only policy (enabled/email/CA/renew window).
 	acme core.NginxAcme
+	// acmeSaved records that the panel already stored a policy; master.json is
+	// then only a seed and a restart must not undo what the admin typed.
+	acmeSaved bool
 }
 
 // SetAcmePolicy stores the process-level ACME policy (from master.json).
@@ -44,6 +48,39 @@ func (s *Store) SetAcmePolicy(p core.NginxAcme) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.acme = p
+}
+
+// SeedAcmePolicy applies master.json only when the panel never saved a policy.
+func (s *Store) SeedAcmePolicy(p core.NginxAcme) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.acmeSaved {
+		return
+	}
+	s.acme = p
+}
+
+// SaveAcmePolicy persists the panel's policy and keeps it in memory.
+func (s *Store) SaveAcmePolicy(p core.NginxAcme) error {
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.metaSet(metaACME, string(raw)); err != nil {
+		return err
+	}
+	s.acme = p
+	s.acmeSaved = true
+	return nil
+}
+
+// AcmePolicy is the policy the panel shows and every card receives.
+func (s *Store) AcmePolicy() core.NginxAcme {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.acme
 }
 
 func (s *Store) acmePolicy() *core.NginxAcme {
@@ -89,6 +126,14 @@ func OpenStore(dataDir string) (*Store, error) {
 	if err := s.ensureRelaySeeds(); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	// A policy saved from the panel wins over master.json on every start.
+	if raw, err := s.metaGet(metaACME); err == nil && raw != "" {
+		var p core.NginxAcme
+		if json.Unmarshal([]byte(raw), &p) == nil {
+			s.acme = p
+			s.acmeSaved = true
+		}
 	}
 	rdb, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+pragmas+"&_pragma=query_only(1)")
 	if err != nil {

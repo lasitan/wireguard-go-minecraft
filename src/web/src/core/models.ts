@@ -352,7 +352,7 @@ export type NginxCert = {
   nodeId?: string;
 };
 
-/** Global ACME policy mirrored from master.json. */
+/** Global ACME policy edited in the nginx panel; master.json only seeds it. */
 export type NginxAcmePolicy = {
   enabled: boolean;
   email?: string;

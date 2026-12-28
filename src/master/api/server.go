@@ -78,7 +78,7 @@ func NewServer(cfg config.MasterConfig) (*Server, error) {
 	agentHub := hub.NewHub(st, statsSvc)
 	geo := geoip.NewGeoIP(st, cfg.DataDir, cfg.GeoIPDB, !cfg.DisableGeoIPOnline)
 	agentHub.OnPublicIPs = geo.ResolveNode
-	st.SetAcmePolicy(core.NginxAcme{
+	st.SeedAcmePolicy(core.NginxAcme{
 		Enabled:         cfg.ACME.Enabled,
 		Email:           cfg.ACME.Email,
 		DirectoryURL:    cfg.ACME.DirectoryURL,
@@ -153,6 +153,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/nginx/node", s.handleNginxNode)
 	mux.HandleFunc("/api/nginx/certs", s.handleNginxCerts)
 	mux.HandleFunc("/api/nginx/sudo", s.handleNginxSudo)
+	mux.HandleFunc("/api/nginx/acme", s.handleNginxAcme)
 	mux.HandleFunc("/api/version", s.handleVersion)
 	mux.HandleFunc("/api/version/upgrade", s.handleUpgrade)
 	mux.HandleFunc("/api/install/agent", s.handleAgentInstallCommands)

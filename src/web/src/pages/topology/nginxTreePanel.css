@@ -649,6 +649,24 @@
 .nginx-certs-body {
   padding: 2px 2px 4px;
 }
+/* ACME 与证书库共用折叠头，但它是全局策略，顶部不留分隔线 */
+.nginx-acme {
+  margin-top: 8px;
+  border-top: 0;
+  padding-top: 0;
+}
+.nginx-acme-body {
+  padding-top: 6px;
+}
+.nginx-acme-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+.nginx-acme-actions .nginx-apply {
+  min-height: 32px;
+  padding: 0 14px;
+}
 .nginx-cert-row {
   display: flex;
   align-items: center;

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -255,6 +256,44 @@ func sanitize(v string, max int) string {
 		v = v[:max]
 	}
 	return strings.TrimSpace(v)
+}
+
+// DefaultAcmeRenewDays is the renewal window used when the panel leaves it at
+// zero, so a saved policy always means the same thing to the cards.
+const DefaultAcmeRenewDays = 30
+
+// NormalizeNginxAcme trims the panel's ACME policy, applies the default renewal
+// window and rejects values a card could not use. The returned policy is what
+// gets stored and pushed, so callers can save the result verbatim.
+func NormalizeNginxAcme(p NginxAcme) (NginxAcme, error) {
+	out := NginxAcme{
+		Enabled:         p.Enabled,
+		Email:           strings.TrimSpace(p.Email),
+		DirectoryURL:    strings.TrimSpace(p.DirectoryURL),
+		RenewBeforeDays: p.RenewBeforeDays,
+	}
+	if out.Email != "" {
+		at := strings.IndexByte(out.Email, '@')
+		if at <= 0 || at == len(out.Email)-1 || strings.ContainsAny(out.Email, " \t\r\n") || !strings.Contains(out.Email[at:], ".") {
+			return out, fmt.Errorf("email %q is not a usable address", out.Email)
+		}
+	}
+	if out.DirectoryURL != "" {
+		if len(out.DirectoryURL) > 200 {
+			return out, fmt.Errorf("directory url is longer than 200 characters")
+		}
+		u, err := url.Parse(out.DirectoryURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return out, fmt.Errorf("directory url must be an http or https address")
+		}
+	}
+	if out.RenewBeforeDays == 0 {
+		out.RenewBeforeDays = DefaultAcmeRenewDays
+	}
+	if out.RenewBeforeDays < 1 || out.RenewBeforeDays > 90 {
+		return out, fmt.Errorf("renew before days must be between 1 and 90")
+	}
+	return out, nil
 }
 
 // ValidateNginxConfig rejects values that could break (or inject into) the

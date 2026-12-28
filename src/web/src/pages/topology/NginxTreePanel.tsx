@@ -6,6 +6,7 @@ import {
   DownloadNginxCert,
   GetNginx,
   PostNginxSudo,
+  PutNginxAcme,
   PutNginxNode,
 } from "../../api/nginx";
 import type {
@@ -397,6 +398,14 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
             </button>
           </div>
         ) : null}
+
+        <AcmeSettings
+          acme={acme}
+          onSaved={(v) => {
+            setView(v);
+            setNote("已保存并下发");
+          }}
+        />
 
         {mode === "install" ? (
           <InstallView
@@ -895,7 +904,7 @@ function SiteEditor({
             hint={
               acme.enabled
                 ? `内置 ACME HTTP-01：${primary || "server_name"} 由所在卡片自行申请并保存证书，到期前 ${acme.renewBeforeDays || 30} 天自动续期，证书库只做镜像。需域名已解析到该卡且 80 端口可达。`
-                : "Master 未启用 ACME，自动证书不可用"
+                : "ACME 未启用，自动证书不可用，可在面板顶部打开"
             }
           >
             <Switch checked={auto} disabled={!acme.enabled} onChange={setAuto} />
@@ -1269,7 +1278,7 @@ function CertLibrary({
           label="证书库说明"
           text={
             "证书由卡片上的内置 ACME 客户端签发和续期，这里只允许下载与删除。" +
-            (acme.enabled ? `续期在到期前 ${acme.renewBeforeDays || 30} 天开始。` : "当前 Master 未启用 ACME。")
+            (acme.enabled ? `续期在到期前 ${acme.renewBeforeDays || 30} 天开始。` : "ACME 未启用，在面板顶部打开。")
           }
         />
       </div>
@@ -1314,6 +1323,118 @@ function CertLibrary({
               {r.domains[0]}: {r.error}
             </p>
           ))}
+          {err ? <p className="nginx-error">{err}</p> : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+/* —— ACME：全局自动证书策略 ————————————————————————————— */
+
+/**
+ * The automatic-certificate policy lives right in the panel instead of its own
+ * page: it is one global switch with three fields, so a separate screen would
+ * only add clicks. Saved policy is persisted by master and pushed to the cards.
+ */
+function AcmeSettings({
+  acme,
+  onSaved,
+}: {
+  acme: NginxAcmePolicy;
+  onSaved: (v: NginxView) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<NginxAcmePolicy>(acme);
+  const [dirty, setDirty] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  // A refresh must not overwrite what is being typed, but it has to land once
+  // the operator is not editing anymore.
+  useEffect(() => {
+    if (dirty) return;
+    setDraft({
+      enabled: acme.enabled,
+      email: acme.email,
+      directoryUrl: acme.directoryUrl,
+      renewBeforeDays: acme.renewBeforeDays,
+    });
+  }, [acme.enabled, acme.email, acme.directoryUrl, acme.renewBeforeDays, dirty]);
+
+  function edit(patch: Partial<NginxAcmePolicy>) {
+    setDraft((d) => ({ ...d, ...patch }));
+    setDirty(true);
+    setErr("");
+  }
+
+  async function save() {
+    setBusy(true);
+    setErr("");
+    try {
+      const next = await PutNginxAcme({
+        enabled: draft.enabled,
+        email: (draft.email ?? "").trim(),
+        directoryUrl: (draft.directoryUrl ?? "").trim(),
+        renewBeforeDays: Number(draft.renewBeforeDays) || 0,
+      });
+      setDirty(false);
+      onSaved(next);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="nginx-certs nginx-acme">
+      <div className="nginx-certs-head">
+        <button type="button" className="nginx-certs-toggle" onClick={() => setOpen((v) => !v)}>
+          <span>{open ? "▾" : "▸"} ACME</span>
+          <span className={`nginx-badge${acme.enabled ? " is-ok" : " is-idle"}`}>
+            {acme.enabled ? "已启用" : "未启用"}
+          </span>
+        </button>
+        <Hint
+          label="ACME 说明"
+          text="全局策略，所有卡片按它申请和续期证书。邮箱可留空，目录地址留空走 Let’s Encrypt 默认。"
+        />
+      </div>
+      {open ? (
+        <div className="nginx-certs-body nginx-acme-body">
+          <div className="nginx-grid">
+            <Field label="启用" hint="关闭后站点不能再用自动证书，已签发的证书不再续期。">
+              <Switch checked={draft.enabled} onChange={(v) => edit({ enabled: v })} />
+            </Field>
+            <Field label="提前续期天数" hint="到期前多少天开始续期，可填 1 到 90，留空按 30 处理。">
+              <input
+                className="nginx-input is-port"
+                inputMode="numeric"
+                value={draft.renewBeforeDays ? String(draft.renewBeforeDays) : ""}
+                onChange={(e) => edit({ renewBeforeDays: Number(e.target.value.replace(/[^0-9]/g, "")) || 0 })}
+              />
+            </Field>
+            <Field label="邮箱" hint="ACME 账户联系邮箱，用于接收到期提醒，可留空。">
+              <input
+                className="nginx-input"
+                value={draft.email ?? ""}
+                onChange={(e) => edit({ email: e.target.value })}
+              />
+            </Field>
+            <Field label="目录地址" hint="ACME 目录地址，留空用 Let’s Encrypt，测试可填 staging 地址。">
+              <input
+                className="nginx-input"
+                value={draft.directoryUrl ?? ""}
+                onChange={(e) => edit({ directoryUrl: e.target.value })}
+              />
+            </Field>
+          </div>
+          <div className="nginx-acme-actions">
+            <button type="button" className="nginx-apply" disabled={busy || !dirty} onClick={() => void save()}>
+              {busy ? "保存中…" : "保存"}
+            </button>
+          </div>
           {err ? <p className="nginx-error">{err}</p> : null}
         </div>
       ) : null}

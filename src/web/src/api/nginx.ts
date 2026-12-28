@@ -1,6 +1,6 @@
 import { requestApi } from "./requestApi";
 import { state } from "../core/state";
-import type { NginxConfig, NginxView } from "../core/models";
+import type { NginxAcmePolicy, NginxConfig, NginxView } from "../core/models";
 
 /** Whole nginx surface: cards (with specs + last status), certs and the
  * ACME policy that decides whether auto certificates are available. */
@@ -13,6 +13,15 @@ export function PutNginxNode(nodeId: string, cfg: NginxConfig): Promise<NginxVie
   return requestApi<NginxView>("/api/nginx/node?id=" + encodeURIComponent(nodeId), {
     method: "PUT",
     body: JSON.stringify(cfg),
+  });
+}
+
+/** Store the global automatic-certificate policy. Cards receive it with their
+ * next spec, so one save re-renders the whole panel. */
+export function PutNginxAcme(policy: NginxAcmePolicy): Promise<NginxView> {
+  return requestApi<NginxView>("/api/nginx/acme", {
+    method: "PUT",
+    body: JSON.stringify(policy),
   });
 }
 
