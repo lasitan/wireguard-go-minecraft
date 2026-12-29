@@ -117,3 +117,101 @@ func TestNginxAcmeDNSTokenStaysSecret(t *testing.T) {
 		}
 	}
 }
+
+type nginxGroupResp struct {
+	CertGroups []struct {
+		Base    string   `json:"base"`
+		Domains []string `json:"domains"`
+		Sites   []struct {
+			NodeID string `json:"nodeId"`
+			SiteID string `json:"siteId"`
+			Name   string `json:"name"`
+			Auto   bool   `json:"auto"`
+			TLS    bool   `json:"tls"`
+		} `json:"sites"`
+	} `json:"certGroups"`
+	Error string `json:"error"`
+}
+
+// The certificate page works off one row per registrable domain: it must see
+// the root name, the wildcard, and every site that has to serve the pair.
+func TestNginxViewCertGroups(t *testing.T) {
+	s, c := newAPIFixture(t)
+
+	var acmeOut acmeViewResp
+	if code := c.do(http.MethodPut, "/api/nginx/acme", map[string]any{
+		"enabled":   true,
+		"challenge": "dns",
+		"dnsZone":   "acme.example.net",
+		"dnsToken":  "token",
+		"wildcard":  true,
+	}, &acmeOut); code != 200 {
+		t.Fatalf("put acme: %d %+v", code, acmeOut)
+	}
+
+	n, err := s.Store().Enroll("edge", core.RoleServer, "10.9.0.2:25590", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	site := func(id, name string) core.NginxSite {
+		return core.NginxSite{
+			ID:        id,
+			Name:      name,
+			Enabled:   true,
+			Listens:   []core.NginxListen{{Port: 80}},
+			Locations: []core.NginxLocation{{ID: "l" + id, Path: "/", Kind: "proxy", Target: "127.0.0.1:8080"}},
+		}
+	}
+	cfg := core.NginxConfig{Enabled: true, Sites: []core.NginxSite{
+		site("s1", "www.example.com"),
+		site("s2", "api.example.com"),
+		site("s3", "10.9.0.2"),
+	}}
+	var view nginxGroupResp
+	if code := c.do(http.MethodPut, "/api/nginx/node?id="+n.ID, cfg, &view); code != 200 {
+		t.Fatalf("put node: %d %+v", code, view)
+	}
+	if len(view.CertGroups) != 1 {
+		t.Fatalf("groups = %+v, want one row", view.CertGroups)
+	}
+	g := view.CertGroups[0]
+	if g.Base != "example.com" {
+		t.Fatalf("base = %q", g.Base)
+	}
+	want := []string{"example.com", "*.example.com", "www.example.com", "api.example.com"}
+	if len(g.Domains) != len(want) {
+		t.Fatalf("domains = %v, want %v", g.Domains, want)
+	}
+	for i := range want {
+		if g.Domains[i] != want[i] {
+			t.Fatalf("domains = %v, want %v", g.Domains, want)
+		}
+	}
+	if len(g.Sites) != 2 {
+		t.Fatalf("sites = %+v, want the two domains only", g.Sites)
+	}
+	for _, ref := range g.Sites {
+		if ref.Auto || ref.TLS || ref.NodeID != n.ID {
+			t.Fatalf("site ref before deploying: %+v", ref)
+		}
+	}
+
+	// Deploying a row turns TLS and the automatic certificate on for its sites.
+	deployed := []core.NginxSite{site("s1", "www.example.com"), site("s2", "api.example.com")}
+	for i := range deployed {
+		deployed[i].Listens = append(deployed[i].Listens, core.NginxListen{Port: 443, TLS: true})
+		deployed[i].TLS = &core.NginxTLS{Auto: true}
+	}
+	view = nginxGroupResp{}
+	if code := c.do(http.MethodPut, "/api/nginx/node?id="+n.ID, core.NginxConfig{Enabled: true, Sites: deployed}, &view); code != 200 {
+		t.Fatalf("put deployed node: %d %+v", code, view)
+	}
+	if len(view.CertGroups) != 1 || len(view.CertGroups[0].Sites) != 2 {
+		t.Fatalf("groups after deploy = %+v", view.CertGroups)
+	}
+	for _, ref := range view.CertGroups[0].Sites {
+		if !ref.Auto || !ref.TLS {
+			t.Fatalf("site ref after deploying: %+v", ref)
+		}
+	}
+}

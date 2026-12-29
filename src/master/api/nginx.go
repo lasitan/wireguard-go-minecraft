@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 
 	"golang.zx2c4.com/wireguard/src/core"
@@ -36,6 +37,29 @@ type nginxView struct {
 	Certs []core.NginxCert `json:"certs"`
 	// Acme tells the UI whether automatic certificates are available at all.
 	Acme core.NginxAcme `json:"acme"`
+	// CertGroups is every certificate the panel can apply for: one row per
+	// registrable domain, listing the sites that have to serve it.
+	CertGroups []nginxCertGroup `json:"certGroups"`
+}
+
+// nginxCertGroup is one certificate to apply for and deploy. Base is the
+// registrable domain that names the files, Domains what the order must cover
+// (root plus wildcard when the policy asks for it).
+type nginxCertGroup struct {
+	Base    string             `json:"base"`
+	Domains []string           `json:"domains"`
+	Sites   []nginxCertSiteRef `json:"sites"`
+}
+
+// nginxCertSiteRef points at one site that has to serve the group's
+// certificate, with the flags the panel needs to decide what to change.
+type nginxCertSiteRef struct {
+	NodeID string `json:"nodeId"`
+	Node   string `json:"nodeName,omitempty"`
+	SiteID string `json:"siteId"`
+	Name   string `json:"name"`
+	Auto   bool   `json:"auto"`
+	TLS    bool   `json:"tls"`
 }
 
 func (s *Server) handleNginx(w http.ResponseWriter, r *http.Request) {
@@ -55,7 +79,7 @@ func (s *Server) handleNginx(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) nginxView() (nginxView, error) {
-	out := nginxView{Nodes: []nginxNodeView{}, Certs: []core.NginxCert{}, Acme: s.acmePolicy()}
+	out := nginxView{Nodes: []nginxNodeView{}, Certs: []core.NginxCert{}, Acme: s.acmePolicy(), CertGroups: []nginxCertGroup{}}
 	m := s.store.Snapshot()
 	statuses := s.hub.NginxStatuses()
 	for _, n := range m.Nodes {
@@ -85,7 +109,78 @@ func (s *Server) nginxView() (nginxView, error) {
 	if certs != nil {
 		out.Certs = certs
 	}
+	out.CertGroups = certGroups(m.Nodes, out.Acme.Wildcard, out.Nodes)
 	return out, nil
+}
+
+// certGroups folds every enabled site of every managed card into one row per
+// registrable domain. Sites whose server_name is not a public domain (an IP, a
+// bare hostname) are skipped: no ACME order can cover them.
+func certGroups(nodes []core.Node, wildcard bool, views []nginxNodeView) []nginxCertGroup {
+	names := map[string]string{}
+	for _, v := range views {
+		names[v.ID] = v.Name
+	}
+	groups := map[string]*nginxCertGroup{}
+	var order []string
+	for _, n := range nodes {
+		if n.Nginx == nil || !n.Nginx.Enabled {
+			continue
+		}
+		for _, site := range n.Nginx.Sites {
+			if !site.Enabled {
+				continue
+			}
+			base, domains, err := core.AutoCertGroup(site.Name, wildcard)
+			if err != nil {
+				continue
+			}
+			g := groups[base]
+			if g == nil {
+				g = &nginxCertGroup{Base: base, Domains: []string{}, Sites: []nginxCertSiteRef{}}
+				groups[base] = g
+				order = append(order, base)
+			}
+			for _, d := range domains {
+				if !contains(g.Domains, d) {
+					g.Domains = append(g.Domains, d)
+				}
+			}
+			tls := site.TLS != nil && hasTLSPort(site.Listens)
+			g.Sites = append(g.Sites, nginxCertSiteRef{
+				NodeID: n.ID,
+				Node:   names[n.ID],
+				SiteID: site.ID,
+				Name:   site.Name,
+				Auto:   site.TLS != nil && site.TLS.Auto,
+				TLS:    tls,
+			})
+		}
+	}
+	sort.Strings(order)
+	out := make([]nginxCertGroup, 0, len(order))
+	for _, base := range order {
+		out = append(out, *groups[base])
+	}
+	return out
+}
+
+func hasTLSPort(listens []core.NginxListen) bool {
+	for _, l := range listens {
+		if l.TLS {
+			return true
+		}
+	}
+	return false
+}
+
+func contains(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }
 
 // handleNginxNode stores one card's spec. Body is a core.NginxConfig; sending

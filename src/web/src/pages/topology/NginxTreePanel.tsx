@@ -12,7 +12,9 @@ import {
 import type {
   NginxAcmePolicy,
   NginxCert,
+  NginxCertGroup,
   NginxCertReport,
+  NginxCertSiteRef,
   NginxConfig,
   NginxGRPC,
   NginxHTTP,
@@ -39,7 +41,7 @@ import "./nginxTreePanel.css";
  * tap and keyboard focus.
  */
 
-type Mode = "install" | "tree" | "config";
+type Mode = "install" | "tree" | "certs" | "config";
 
 const uid = () => Math.random().toString(36).slice(2, 8);
 
@@ -170,6 +172,7 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
   const mothers = view?.nodes ?? [];
   const certs = view?.certs ?? [];
   const acme = view?.acme ?? { enabled: false };
+  const groups = view?.certGroups ?? [];
   const managed = useMemo(() => mothers.filter(isManaged), [mothers]);
   const active = useMemo(() => mothers.find((m) => m.id === activeId), [mothers, activeId]);
 
@@ -177,7 +180,13 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
   // own name once you are inside one.
   const kicker = mode === "config" ? "Nginx · 配置" : "Nginx";
   const title =
-    mode === "install" ? "安装" : mode === "tree" ? "集群" : active?.name || active?.id.slice(0, 8) || "配置";
+    mode === "install"
+      ? "安装"
+      : mode === "tree"
+        ? "集群"
+        : mode === "certs"
+          ? "证书"
+          : active?.name || active?.id.slice(0, 8) || "配置";
 
   function openMother(id: string) {
     const m = mothers.find((x) => x.id === id);
@@ -328,8 +337,85 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
     }
   }
 
-  const togglePick = (id: string) => {
-    setPicked((prev) => {
+  /**
+   * Deploy one certificate group: every site under the domain gets a TLS
+   * listen and the automatic certificate, then the card is pushed. Re-pushing
+   * also retries an order that failed, because a self-signed placeholder no
+   * longer counts as a valid certificate on the card.
+   */
+  async function deployGroup(g: NginxCertGroup): Promise<NginxView | null> {
+    const byNode = new Map<string, NginxCertSiteRef[]>();
+    for (const ref of g.sites) {
+      const list = byNode.get(ref.nodeId) ?? [];
+      list.push(ref);
+      byNode.set(ref.nodeId, list);
+    }
+    let next: NginxView | null = null;
+    for (const [nodeId, refs] of byNode) {
+      const node = mothers.find((m) => m.id === nodeId);
+      if (!node?.nginx) continue;
+      const cfg = structuredClone(node.nginx);
+      cfg.sites = cfg.sites ?? [];
+      for (const ref of refs) {
+        const site = cfg.sites.find((s) => s.id === ref.siteId);
+        if (!site) continue;
+        if (!site.listens.some((l) => l.tls)) {
+          site.listens = [...site.listens, { port: 443, tls: true }];
+        }
+        site.tls = { certId: "", auto: true, protocols: site.tls?.protocols };
+        site.enabled = true;
+      }
+      cfg.enabled = true;
+      next = await PutNginxNode(nodeId, cfg);
+    }
+    return next;
+  }
+
+  async function applyGroup(g: NginxCertGroup) {
+    if (!acme.enabled) {
+      setErr("ACME 未启用");
+      return;
+    }
+    setBusy(true);
+    setErr("");
+    setNote("");
+    try {
+      const next = await deployGroup(g);
+      if (next) setView(next);
+      setNote("已下发");
+      for (const ms of [8000, 20000, 45000]) window.setTimeout(() => void load(), ms);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applyAll() {
+    if (!acme.enabled) {
+      setErr("ACME 未启用");
+      return;
+    }
+    setBusy(true);
+    setErr("");
+    setNote("");
+    try {
+      let next: NginxView | null = null;
+      for (const g of groups) {
+        const v = await deployGroup(g);
+        if (v) next = v;
+      }
+      if (next) setView(next);
+      setNote("已下发");
+      for (const ms of [8000, 20000, 45000]) window.setTimeout(() => void load(), ms);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const togglePick = (id: string) => {    setPicked((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
@@ -370,6 +456,14 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
           disabled={managed.length === 0}
         >
           卡片 ({managed.length})
+        </button>
+        <span aria-hidden>›</span>
+        <button
+          type="button"
+          className={mode === "certs" ? "is-current" : ""}
+          onClick={() => setMode("certs")}
+        >
+          证书 ({groups.length})
         </button>
         {mode === "config" ? (
           <>
@@ -425,6 +519,17 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
           <TreeView mothers={managed} onOpen={openMother} onInstall={() => setMode("install")} />
         ) : null}
 
+        {mode === "certs" ? (
+          <CertApply
+            groups={groups}
+            nodes={mothers}
+            acme={acme}
+            busy={busy}
+            onApply={(g) => void applyGroup(g)}
+            onOpenNode={(id) => openMother(id)}
+          />
+        ) : null}
+
         {mode === "config" && draft && active ? (
           <ConfigView
             mother={active}
@@ -455,6 +560,21 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
           <>
             <button type="button" className="nginx-apply" onClick={() => setMode("install")}>
               管理安装
+            </button>
+            <button type="button" className="nginx-reload" onClick={() => void load()}>
+              刷新
+            </button>
+          </>
+        ) : null}
+        {mode === "certs" ? (
+          <>
+            <button
+              type="button"
+              className="nginx-apply"
+              disabled={busy || !acme.enabled || groups.length === 0}
+              onClick={() => void applyAll()}
+            >
+              {busy ? "下发中…" : `全部申请 ${groups.length}`}
             </button>
             <button type="button" className="nginx-reload" onClick={() => void load()}>
               刷新
@@ -622,6 +742,105 @@ function TreeView({
         </div>
       ))}
     </div>
+  );
+}
+
+/* —— 证书：按根域名申请与部署 ————————————————————— */
+
+/** Best report for one group: an error wins, otherwise the earliest expiry. */
+function groupReport(g: NginxCertGroup, nodes: NginxNode[]): NginxCertReport | null {
+  let best: NginxCertReport | null = null;
+  for (const ref of g.sites) {
+    const list = nodes.find((m) => m.id === ref.nodeId)?.status?.certs ?? [];
+    const rep = list.find((r) => (r.domains?.[0] || "").toLowerCase() === g.base);
+    if (!rep) continue;
+    if (rep.error) return rep;
+    if (!best || (rep.notAfter || "") < (best.notAfter || "")) best = rep;
+  }
+  return best;
+}
+
+function CertApply({
+  groups,
+  nodes,
+  acme,
+  busy,
+  onApply,
+  onOpenNode,
+}: {
+  groups: NginxCertGroup[];
+  nodes: NginxNode[];
+  acme: NginxAcmePolicy;
+  busy: boolean;
+  onApply: (g: NginxCertGroup) => void;
+  onOpenNode: (id: string) => void;
+}) {
+  return (
+    <>
+      <div className="nginx-section-head">
+        <span className="nginx-section-title">
+          证书
+          <Hint
+            label="证书申请说明"
+            text={
+              "每个根域名一张证书，覆盖根域名与泛域名；申请时该根域名下的所有站点自动开 443 与自动证书并下发到所在卡片。" +
+              (acme.wildcard ? "当前策略包含泛域名，需要 DNS-01 委派。" : "当前策略只按站点名申请，可在 ACME 打开泛域名。")
+            }
+          />
+        </span>
+        {acme.enabled ? null : <span className="nginx-badge is-error">ACME 未启用</span>}
+      </div>
+
+      {groups.length === 0 ? <p className="nginx-hint">没有可申请的域名</p> : null}
+
+      <ul className="nginx-cert-groups">
+        {groups.map((g) => {
+          const rep = groupReport(g, nodes);
+          const notAfter = rep?.notAfter;
+          const days = notAfter ? Math.round((new Date(notAfter).getTime() - Date.now()) / 86400000) : null;
+          const state = rep?.error ? "is-error" : notAfter ? "is-ok" : "is-idle";
+          const label = rep?.error ? "失败" : notAfter ? "已签发" : "未申请";
+          return (
+            <li className="nginx-cert-group" key={g.base}>
+              <div className="nginx-cert-group-row">
+                <span className="nginx-cert-group-name">{g.base}</span>
+                <span className={`nginx-badge ${state}`}>{label}</span>
+                <span className="nginx-row-meta">
+                  {notAfter ? `${notAfter.slice(0, 10)} 到期 · ${days} 天` : "无证书"}
+                </span>
+                <button
+                  type="button"
+                  className="nginx-linkbtn"
+                  disabled={busy || !acme.enabled}
+                  onClick={() => onApply(g)}
+                >
+                  申请
+                </button>
+              </div>
+              <div className="nginx-cert-group-row">
+                <span className="nginx-cert-group-domains">{g.domains.join(" ")}</span>
+              </div>
+              {g.sites.map((ref) => (
+                <div className="nginx-cert-group-row" key={ref.nodeId + ref.siteId}>
+                  <button
+                    type="button"
+                    className="nginx-cert-group-site"
+                    onClick={() => onOpenNode(ref.nodeId)}
+                  >
+                    {ref.nodeName || ref.nodeId.slice(0, 8)}
+                    <em className="nginx-row-meta">{ref.name}</em>
+                  </button>
+                  <span className="nginx-row-meta">
+                    {ref.tls ? "443 已开" : "仅 HTTP"} · {ref.auto ? "自动证书" : "未开自动证书"}
+                  </span>
+                </div>
+              ))}
+              {rep?.error ? <p className="nginx-error">{rep.error}</p> : null}
+            </li>
+          );
+        })}
+      </ul>
+    </>
   );
 }
 
@@ -798,7 +1017,13 @@ function SiteEditor({
   const tlsOn = site.listens.some((l) => l.tls);
   const auto = Boolean(site.tls?.auto);
   const primary = (site.name.trim().split(/\s+/)[0] || "").toLowerCase();
-  const report = reports.find((r) => r.domains?.[0]?.toLowerCase() === primary);
+  // The certificate is named after the registrable domain, so a site on a
+  // subdomain finds its report through the suffix, not by an exact match.
+  const report =
+    reports.find((r) => {
+      const base = (r.domains?.[0] || "").toLowerCase();
+      return base !== "" && (base === primary || primary.endsWith("." + base));
+    }) ?? reports.find((r) => (r.domains ?? []).some((d) => d.toLowerCase() === primary));
 
   // Switching to automatic keeps the TLS block but drops the library id: the
   // card issues the certificate itself, so there is nothing to select.
@@ -903,7 +1128,9 @@ function SiteEditor({
             label="自动申请并续期"
             hint={
               acme.enabled
-                ? `内置 ACME HTTP-01：${primary || "server_name"} 由所在卡片自行申请并保存证书，到期前 ${acme.renewBeforeDays || 30} 天自动续期，证书库只做镜像。需域名已解析到该卡且 80 端口可达。`
+                ? `由所在卡片自行申请并保存证书，到期前 ${acme.renewBeforeDays || 30} 天自动续期，证书库只做镜像。${
+                    acme.wildcard ? "证书覆盖根域名与泛域名。" : ""
+                  }`
                 : "ACME 未启用，自动证书不可用，可在面板顶部打开"
             }
           >
@@ -1363,8 +1590,9 @@ function AcmeSettings({
       renewBeforeDays: acme.renewBeforeDays,
       challenge: acme.challenge,
       dnsZone: acme.dnsZone,
+      wildcard: acme.wildcard,
     });
-  }, [acme.enabled, acme.email, acme.directoryUrl, acme.renewBeforeDays, acme.challenge, acme.dnsZone, dirty]);
+  }, [acme.enabled, acme.email, acme.directoryUrl, acme.renewBeforeDays, acme.challenge, acme.dnsZone, acme.wildcard, dirty]);
 
   const dns = (draft.challenge ?? "http") === "dns";
 
@@ -1386,6 +1614,7 @@ function AcmeSettings({
         challenge: draft.challenge ?? "http",
         dnsZone: (draft.dnsZone ?? "").trim(),
         dnsToken: token.trim(),
+        wildcard: dns ? Boolean(draft.wildcard) : false,
       });
       setDirty(false);
       setToken("");
@@ -1443,11 +1672,27 @@ function AcmeSettings({
               <select
                 className="nginx-input"
                 value={draft.challenge ?? "http"}
-                onChange={(e) => edit({ challenge: e.target.value })}
+                onChange={(e) =>
+                  edit(
+                    e.target.value === "dns"
+                      ? { challenge: "dns", wildcard: draft.wildcard ?? true }
+                      : { challenge: "http", wildcard: false },
+                  )
+                }
               >
                 <option value="http">HTTP-01</option>
                 <option value="dns">DNS-01 委派</option>
               </select>
+            </Field>
+            <Field
+              label="泛域名"
+              hint="开启后每张证书覆盖根域名与 *.根域名，同根域名的所有站点共用一张证书；泛域名只能走 DNS-01。"
+            >
+              <Switch
+                checked={Boolean(draft.wildcard) && dns}
+                disabled={!dns}
+                onChange={(v) => edit({ wildcard: v })}
+              />
             </Field>
             {dns ? (
               <>

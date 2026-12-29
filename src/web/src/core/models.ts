@@ -365,6 +365,8 @@ export type NginxAcmePolicy = {
   dnsToken?: string;
   /** True when master already holds a DNS token. */
   dnsReady?: boolean;
+  /** Cover the registrable root domain plus its wildcard in every order. */
+  wildcard?: boolean;
 };
 
 export type NginxStatus = {
@@ -425,4 +427,28 @@ export type NginxNode = {
   status?: NginxStatus;
 };
 
-export type NginxView = { nodes: NginxNode[]; certs: NginxCert[]; acme: NginxAcmePolicy };
+/** One certificate the panel can apply for: a registrable domain with the sites
+ * that have to serve it. */
+export type NginxCertGroup = {
+  base: string;
+  domains: string[];
+  sites: NginxCertSiteRef[];
+};
+
+export type NginxCertSiteRef = {
+  nodeId: string;
+  nodeName?: string;
+  siteId: string;
+  name: string;
+  /** Site already asks for an automatic certificate. */
+  auto: boolean;
+  /** Site already listens with TLS. */
+  tls: boolean;
+};
+
+export type NginxView = {
+  nodes: NginxNode[];
+  certs: NginxCert[];
+  acme: NginxAcmePolicy;
+  certGroups: NginxCertGroup[];
+};

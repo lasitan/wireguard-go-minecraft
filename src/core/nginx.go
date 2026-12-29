@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"sort"
@@ -111,6 +112,10 @@ type NginxAcme struct {
 	DNSToken string `json:"dnsToken,omitempty"`
 	// DNSReady tells the UI a token is stored, without handing it back.
 	DNSReady bool `json:"dnsReady,omitempty"`
+	// Wildcard asks every order to cover the registrable apex plus its
+	// wildcard (<apex> and *.<apex>) instead of the site names only, so one
+	// certificate serves the whole domain. Wildcards need DNS-01.
+	Wildcard bool `json:"wildcard,omitempty"`
 }
 
 // UsesDNS reports whether certificates are validated through the delegated
@@ -300,6 +305,7 @@ func NormalizeNginxAcme(p NginxAcme) (NginxAcme, error) {
 		RenewBeforeDays: p.RenewBeforeDays,
 		DNSZone:         strings.TrimPrefix(strings.TrimSpace(p.DNSZone), "."),
 		DNSToken:        strings.TrimSpace(p.DNSToken),
+		Wildcard:        p.Wildcard,
 	}
 	out.DNSZone = strings.TrimSuffix(strings.ToLower(out.DNSZone), ".")
 	switch strings.ToLower(strings.TrimSpace(p.Challenge)) {
@@ -312,6 +318,11 @@ func NormalizeNginxAcme(p NginxAcme) (NginxAcme, error) {
 	}
 	// DNSReady is view-only: it is set by Masked, never stored.
 	out.DNSReady = false
+	// A wildcard name can only be authorized through DNS-01, so the switch is
+	// refused on the HTTP policy instead of silently issuing nothing.
+	if out.Wildcard && out.Challenge != "dns" {
+		return out, fmt.Errorf("a wildcard certificate needs the dns challenge")
+	}
 	if out.Email != "" {
 		at := strings.IndexByte(out.Email, '@')
 		if at <= 0 || at == len(out.Email)-1 || strings.ContainsAny(out.Email, " \t\r\n") || !strings.Contains(out.Email[at:], ".") {
@@ -425,7 +436,9 @@ func ValidateNginxConfig(cfg *NginxConfig) error {
 				return fmt.Errorf("site %s: certificate requires a TLS listen port (plain :80 cannot use TLS)", s.ID)
 			}
 			if s.TLS.Auto {
-				if _, err := AutoDomains(s.Name); err != nil {
+				// Wildcard names are allowed here; whether the current policy can
+				// validate them is decided at render time, where the policy is known.
+				if _, err := autoNames(s.Name, true); err != nil {
 					return fmt.Errorf("site %s: %w", s.ID, err)
 				}
 			} else if strings.TrimSpace(s.TLS.CertID) == "" {
@@ -621,10 +634,41 @@ func ValidateServerName(name string) error {
 	return nil
 }
 
-// AutoDomains expands a server_name value into the DNS names an ACME order
-// should cover. The first name is the primary and names the files on disk;
-// wildcards are rejected because HTTP-01 cannot validate them.
-func AutoDomains(serverName string) ([]string, error) {
+// multiLabelSuffixes are public suffixes that occupy two labels, so the
+// registrable apex of a.example.com.cn is example.com.cn, not com.cn.
+var multiLabelSuffixes = map[string]bool{
+	"com.cn": true, "net.cn": true, "org.cn": true, "gov.cn": true, "edu.cn": true,
+	"co.uk": true, "org.uk": true, "ac.uk": true, "gov.uk": true,
+	"com.hk": true, "org.hk": true, "com.tw": true, "com.sg": true,
+	"co.jp": true, "co.kr": true, "co.nz": true, "com.au": true, "net.au": true,
+	"com.br": true, "com.mx": true, "com.tr": true, "com.sa": true,
+}
+
+// CertApex is the registrable root domain of a host:
+// a.example.com and *.example.com both give example.com.
+func CertApex(host string) string {
+	h := strings.ToLower(strings.TrimSpace(host))
+	h = strings.TrimPrefix(h, "*.")
+	h = strings.TrimSuffix(h, ".")
+	// A port on server_name never belongs to the name the order covers.
+	if i := strings.LastIndex(h, ":"); i > 0 {
+		h = h[:i]
+	}
+	labels := strings.Split(h, ".")
+	if len(labels) <= 2 {
+		return h
+	}
+	last2 := labels[len(labels)-2] + "." + labels[len(labels)-1]
+	if multiLabelSuffixes[last2] && len(labels) >= 3 {
+		return labels[len(labels)-3] + "." + last2
+	}
+	return last2
+}
+
+// autoNames expands a server_name value into the DNS names an order should
+// cover. Wildcard names are only accepted when the policy validates through
+// DNS-01, and they are reduced to the apex they stand for.
+func autoNames(serverName string, wildcard bool) ([]string, error) {
 	fields := strings.Fields(serverName)
 	out := make([]string, 0, len(fields))
 	for _, f := range fields {
@@ -635,10 +679,21 @@ func AutoDomains(serverName string) ([]string, error) {
 			continue
 		}
 		if strings.Contains(n, "*") {
-			return nil, fmt.Errorf("wildcard %q cannot use automatic ACME (HTTP-01 needs a concrete host)", f)
+			if !wildcard {
+				return nil, fmt.Errorf("wildcard %q cannot use automatic ACME (HTTP-01 needs a concrete host)", f)
+			}
+			if strings.Count(n, "*") != 1 || !strings.HasPrefix(n, "*.") {
+				return nil, fmt.Errorf("invalid wildcard %q for automatic ACME", f)
+			}
+			n = strings.TrimPrefix(n, "*.")
 		}
 		if !reName.MatchString(n) || !strings.Contains(n, ".") {
 			return nil, fmt.Errorf("invalid domain %q for automatic ACME", f)
+		}
+		// An address is not a name any CA will issue for, and it must never be
+		// grouped as if the last two labels were a domain.
+		if net.ParseIP(n) != nil {
+			return nil, fmt.Errorf("%q is an address, not a domain, so it cannot use automatic ACME", f)
 		}
 		out = append(out, n)
 	}
@@ -648,7 +703,39 @@ func AutoDomains(serverName string) ([]string, error) {
 	if len(out) > 20 {
 		out = out[:20]
 	}
+	// Same apex twice (a.com a.com) would put a duplicate SAN in the order.
+	out = mergeDomains(nil, out)
 	return out, nil
+}
+
+// AutoDomains expands a server_name value into the DNS names an ACME order
+// should cover. The first name is the primary and names the files on disk;
+// wildcards are rejected because HTTP-01 cannot validate them.
+func AutoDomains(serverName string) ([]string, error) {
+	return autoNames(serverName, false)
+}
+
+// AutoCertGroup decides which certificate an auto-TLS site belongs to.
+//
+// Without wildcard the certificate is the site's own name set. With wildcard
+// every site under one apex shares a single certificate covering the root
+// domain and *.<apex>, so the panel can apply one certificate per domain and
+// deploy it to every site of that domain. The apex is Domains[0] because the
+// file names on disk are derived from it.
+func AutoCertGroup(serverName string, wildcard bool) (string, []string, error) {
+	names, err := autoNames(serverName, wildcard)
+	if err != nil {
+		return "", nil, err
+	}
+	if !wildcard {
+		return names[0], names, nil
+	}
+	apex := CertApex(names[0])
+	domains := []string{apex, "*." + apex}
+	for _, n := range names {
+		domains = mergeDomains(domains, []string{n})
+	}
+	return apex, domains, nil
 }
 
 // RenderNginx turns one card's admin config into the files the agent writes.
@@ -680,29 +767,31 @@ func RenderNginx(cfg *NginxConfig, certs map[string]NginxCert, acme *NginxAcme, 
 	used := map[string]bool{}
 	auto := map[string][]string{}
 	var autoOrder []string
+	wildcard := acme != nil && acme.Wildcard
 	for _, s := range cfg.Sites {
 		if !s.Enabled {
 			continue
 		}
+		certBase := ""
 		if s.TLS != nil {
 			if s.TLS.Auto {
-				domains, err := AutoDomains(s.Name)
-				if err != nil {
-					return nil, fmt.Errorf("site %s: %w", s.ID, err)
-				}
 				if acme == nil || !acme.Enabled {
 					return nil, fmt.Errorf("site %s: automatic certificate needs ACME configured on this Master", s.ID)
 				}
-				primary := domains[0]
-				if _, ok := auto[primary]; !ok {
-					autoOrder = append(autoOrder, primary)
+				base, domains, err := AutoCertGroup(s.Name, wildcard)
+				if err != nil {
+					return nil, fmt.Errorf("site %s: %w", s.ID, err)
 				}
-				auto[primary] = mergeDomains(auto[primary], domains)
+				certBase = base
+				if _, ok := auto[base]; !ok {
+					autoOrder = append(autoOrder, base)
+				}
+				auto[base] = mergeDomains(auto[base], domains)
 			} else {
 				used[s.TLS.CertID] = true
 			}
 		}
-		files[NginxSitesDir+"/"+NginxFileName(s.ID, 64)+".conf"] = renderNginxSite(s, http01)
+		files[NginxSitesDir+"/"+NginxFileName(s.ID, 64)+".conf"] = renderNginxSite(s, http01, certBase)
 	}
 	for id := range used {
 		c, ok := certs[id]
@@ -713,8 +802,8 @@ func RenderNginx(cfg *NginxConfig, certs map[string]NginxCert, acme *NginxAcme, 
 	}
 	sort.Slice(out.Certs, func(i, j int) bool { return out.Certs[i].ID < out.Certs[j].ID })
 	sort.Strings(autoOrder)
-	for _, primary := range autoOrder {
-		out.AcmeDomains = append(out.AcmeDomains, NginxAcmeRequest{SiteID: primary, Domains: auto[primary]})
+	for _, base := range autoOrder {
+		out.AcmeDomains = append(out.AcmeDomains, NginxAcmeRequest{SiteID: base, Domains: auto[base]})
 	}
 	out.Acme = acme
 	out.Files = files
@@ -880,7 +969,7 @@ http {
 	return b.String()
 }
 
-func renderNginxSite(s NginxSite, http01 bool) string {
+func renderNginxSite(s NginxSite, http01 bool, acmeBase string) string {
 	var b strings.Builder
 	b.WriteString("# site: " + sanitize(s.Name, 253) + " (" + sanitize(s.ID, 64) + ")\n")
 	b.WriteString("server {\n")
@@ -909,9 +998,10 @@ func renderNginxSite(s NginxSite, http01 bool) string {
 		base := ""
 		if s.TLS.Auto {
 			// Certificate lives on the card, issued and renewed by its own
-			// ACME client; Master never sees or writes the private key.
-			if names, err := AutoDomains(s.Name); err == nil {
-				base = AcmeCertBase(names[0])
+			// ACME client; Master never sees or writes the private key. The
+			// group key is the shared certificate of the site's domain.
+			if acmeBase != "" {
+				base = AcmeCertBase(acmeBase)
 			}
 		} else {
 			base = NginxCertsDir + "/" + NginxFileName(s.TLS.CertID, 64)

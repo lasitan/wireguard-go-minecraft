@@ -91,12 +91,13 @@ func (a *acmeIssuer) ensure(reqs []core.NginxAcmeRequest, acmeOn bool) ([]core.N
 		needIssue := !haveCert || time.Until(notAfter) < a.renewBefore()
 		if needIssue && !acmeOn {
 			if !haveCert {
-				// Auto TLS without a usable ACME policy: keep nginx able to
-				// start with a short-lived self-signed placeholder.
-				if err := writeSelfSigned(base, req.Domains); err != nil {
-					report.Error = "self-signed placeholder: " + err.Error()
-				} else if na, ok := readCertNotAfter(certPath); ok {
-					report.NotAfter = na
+				// Auto TLS without a useful ACME policy: keep nginx able to start
+				// on a short-lived self-signed placeholder, but write it once so a
+				// retry loop does not rewrite the same files on every sync.
+				if _, statErr := os.Stat(certPath); statErr != nil {
+					if err := writeSelfSigned(base, req.Domains); err != nil {
+						report.Error = "self-signed placeholder: " + err.Error()
+					}
 				}
 			}
 			report.Error = joinErr(report.Error, "ACME is not configured on this Master; certificate is not renewable")
@@ -114,9 +115,9 @@ func (a *acmeIssuer) ensure(reqs []core.NginxAcmeRequest, acmeOn bool) ([]core.N
 			if err != nil {
 				report.Error = err.Error()
 				if !haveCert {
-					if serr := writeSelfSigned(base, req.Domains); serr == nil {
-						haveCert = true
-					}
+					// Keep nginx startable; the next sync tries the order again
+					// because a self-signed placeholder is not a usable certificate.
+					_ = writeSelfSigned(base, req.Domains)
 				}
 			} else {
 				haveCert = true
@@ -360,6 +361,10 @@ func writeSelfSigned(base string, domains []string) error {
 		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))
 }
 
+// readCertNotAfter reports the expiry of a stored certificate and whether it is
+// usable. A self-signed certificate is the placeholder written when an order
+// failed, so it does not count as issued: otherwise a single failure would block
+// every retry until the placeholder itself expired a week later.
 func readCertNotAfter(path string) (time.Time, bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -372,6 +377,9 @@ func readCertNotAfter(path string) (time.Time, bool) {
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
 		return time.Time{}, false
+	}
+	if cert.Issuer.String() == cert.Subject.String() {
+		return cert.NotAfter, false
 	}
 	if time.Now().After(cert.NotAfter) {
 		return cert.NotAfter, false

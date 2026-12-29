@@ -11,13 +11,16 @@ nginx 不是全局配置，而是**每张卡片各一份**：
 - 每张卡片有独立的 `NginxConfig`：`enabled` 决定「安装并纳管 / 停止并清理」。
 - 默认视图是卡片列表 + 多选安装；一旦有卡片纳管，进入树杈视图（按集群或子网分组），点单个卡片进入配置。
 
-## 2. 界面三层
+## 2. 界面三层 + 证书页
+
+面板是**全屏**的：从底栏 dock 点 Nginx 后，线图、网络组和卡片都不再渲染，整个视口交给面板，栏位与证书列表才有地方铺开。
 
 1. **安装（列表）** —— 所有卡片，可多选。勾选后逐台下发 `{enabled:true, sites:[默认站点]}`，卡片自行安装 nginx。默认站点的 `server_name` 取**卡片地址**（去掉掩码与端口，如 `10.7.0.5/24` → `10.7.0.5`，取不出就 `_`），**不能取卡片名称**：名称是自由文本（多为中文），而 `server_name` 只接受主机名字符，用名称播种会被 Master 以 `invalid server_name` 拒绝，安装直接失败；历史上存下来的非法名称在安装时按地址重建，站点名称字段非法时保存前就报错。这里也是**证书库**的入口。
 2. **卡片（树杈）** —— 只列已纳管的卡片，按 `cluster`（有则用）或子网前缀分组，右侧显示状态徽标（`v1.24.x` / 未运行 / 错误）。
-3. **配置（单卡片）** —— 「网站列表」是主岔，每个网站可展开编辑。
+3. **证书** —— 一行一个**根域名**，列出该证书覆盖的域名（根域名 + 泛域名 + 各站点名）与要服务的站点，右侧是签发状态与「申请」。点「申请」把该根域名下所有站点的 443、TLS 与自动证书打开并下发；底部「全部申请」按行逐个下发。已有证书时再点只是重试：卡片上自签的占位证书不算有效证书，失败一次不会把重试卡死。
+4. **配置（单卡片）** —— 「网站列表」是主岔，每个网站可展开编辑。
 
-面板顶部有一块全局 **ACME** 折叠区（启用 / 邮箱 / 目录地址 / 提前续期天数），不单独开页面：入口就是底栏 dock 的 Nginx，ACME 策略与纳管界面同一屏，省掉“管理域名”那层跳转。保存即写入 Master 并 `pushAll()`，所有卡片下一次协调就拿到新策略。
+面板顶部有一块全局 **ACME** 折叠区（启用 / 邮箱 / 目录地址 / 提前续期天数 / 验证方式 / 泛域名 / 委派区 / API Token），不单独开页面：入口就是底栏 dock 的 Nginx，ACME 策略与纳管界面同一屏，省掉“管理域名”那层跳转。保存即写入 Master 并 `pushAll()`，所有卡片下一次协调就拿到新策略。
 
 ## 3. 配置项
 
@@ -47,8 +50,10 @@ nginx 不是全局配置，而是**每张卡片各一份**：
 
 为什么签发在卡片而不是 Master：证书私钥只在终止 TLS 的那张卡片上，Master 只保存策略与结果。验证方式有两种：
 
-- **HTTP-01**（默认）：校验请求打在真正提供该域名服务的卡片 :80 上。
-- **DNS-01 + DCV 委派**：站点侧只放一条 CNAME，`_acme-challenge.example.com → example.com.<委派区>`，所有校验 TXT 都写进同一个委派区（Cloudflare），由卡片调 Cloudflare API 下发。站点不必开 80，适合 80 被占或整站只跑 443 的机器。
+- **HTTP-01**（`challenge: http`）：校验请求打在真正提供该域名服务的卡片 :80 上，只能校验具体主机名。
+- **DNS-01 + DCV 委派**（`challenge: dns`，面板默认）：站点侧只放一条 CNAME，`_acme-challenge.example.com → example.com.<委派区>`，所有校验 TXT 都写进同一个委派区（Cloudflare），由卡片调 Cloudflare API 下发。站点不必开 80，适合 80 被占或整站只跑 443 的机器。
+
+**一张证书一个根域名**：`wildcard: true` 时，同一根域名下的所有站点共用一张证书，名字集合是「根域名 + `*.根域名` + 各站点名」，文件按根域名命名（`certs/acme/example.com.crt`）。所以 `www.example.com` 与 `api.example.com` 只签一次，`a.b.example.com` 也在里面。根域名由 `core.CertApex` 取可注册后缀的最后两段（`com.cn`、`co.uk` 这类两段公共后缀单独列了表）。`wildcard: false` 时退回按站点 `server_name` 逐站点签发。泛域名只能走 DNS-01，`http` 策略下打开泛域名会被 `NormalizeNginxAcme` 拒绝。
 
 流程：
 
@@ -68,12 +73,12 @@ flowchart LR
 
 关键点：
 
-- **路径约定**：`core.AcmeCertBase(domain)` = `/etc/lasitan/nginx/certs/acme/<primary>`；Master 渲染配置时也按同一函数取路径，两边不会漂移。
+- **路径约定**：`core.AcmeCertBase(domain)` = `/etc/lasitan/nginx/certs/acme/<domain>`，`domain` 是证书组的根域名（`wildcard:false` 时是站点首个名字）；Master 渲染配置时也按同一函数取路径，两边不会漂移。
 - **webroot 只属于 HTTP-01**：`/etc/lasitan/nginx/acme`。HTTP-01 时主配置加一个 `listen 80 default_server` 的兜底 server，每个站点块插入 `location ^~ /.well-known/acme-challenge/`；**DNS-01 时这两处都不渲染**，卡片不再为校验开 80。首次签发时 nginx 可能还没起来，`serveChallenge()` 会额外尝试临时占用 `:80`。
 - **DCV 委派约定**：TXT 落在 `<域名>.<委派区>`（如 `a.example.com.acme.example.net`）。卡片先查 `_acme-challenge.<域名>` 的真实 CNAME：指向委派区内就按真实目标写；没配 CNAME 就按上面的约定名写；指到委派区以外则直接报错，不往错区里写。写完用 `1.1.1.1` 轮询到 TXT 可见才应答校验，校验完成后按记录 id 删除。
 - **令牌是密文**：Cloudflare API Token（只需该委派区的 `Zone.DNS` 编辑权限）存在 Master 的 `meta` 里，随策略下发给卡片；`GET /api/nginx` 只回 `dnsReady`，永远不回 token。面板留空保存表示沿用已存 token，不会被清掉。
 - **续期窗口**：`renewBeforeDays`（默认 30，上限 90，卡片侧同样按 89 天硬上限收敛）。每次 reconcile 都会检查到期时间，进入窗口就重新签发；续期成功会强制 reload。DNS-01 的订单预算放宽到 6 分钟，等传播用。
-- **失败降级**：签发失败时若本地没有证书，会写一张 7 天自签证书，让 `nginx -t` 能过、站点能起，同时把错误写进 `NginxStatus.certs[].error` 并在面板上显示。ACME 出错**不会**让隧道 revision 失败。
+- **失败降级**：签发失败时若本地没有证书，会写一张 7 天自签证书，让 `nginx -t` 能过、站点能起，同时把错误写进 `NginxStatus.certs[].error` 并在面板上显示。ACME 出错**不会**让隧道 revision 失败。自签占位证书**不算已签发**（发行者等于主体即视为占位），下一次下发会重新尝试续期，占位证书不会把重试卡住一星期。
 - **删除语义**：证书被任何站点引用（无论手动还是自动）时拒绝删除。想停掉某域名，先把站点的「自动申请并续期」关掉，再删证书。
 - **账号**：每张卡片在 `/var/lib/lasitan-acme/account.key` 保留一个 ACME 账号（ECDSA P-256），首次签发时自动注册。
 - **策略来源与优先级**（`lasitan-cluster-master.json`）：
@@ -85,11 +90,12 @@ flowchart LR
   "renewBeforeDays": 30,
   "challenge": "dns",
   "dnsZone": "acme.example.net",
-  "dnsToken": "<cloudflare api token>"
+  "dnsToken": "<cloudflare api token>",
+  "wildcard": true
 }
 ```
 
-  `challenge` 留空或 `http` 走 HTTP-01，`dns` 走上面的委派流程。
+  `challenge` 留空或 `http` 走 HTTP-01，`dns` 走上面的委派流程；`wildcard` 只允许配 `dns`。面板保存在 `meta` 表之前不经过这里（种子直接读取文件），所以 `master.json` 里若已 `enabled: true` 就按文件写的方式走，未启用时面板默认 `dns` + `wildcard`。
 
   面板保存过的策略写在 Master 的 `meta` 表（键 `nginx_acme`），重启后仍然生效，`master.json` 只作为**首次启动的种子**（`store.SeedAcmePolicy`），不会再覆盖面板里的值。写入走 `PUT /api/nginx/acme`，落库前由 `core.NormalizeNginxAcme` 收口：邮箱必须像地址，目录地址必须是 http/https 且带主机，续期天数 1–90、留空按 30；DNS-01 时委派区必须是两段以上的合法域名，启用状态下必须有 token（留空则沿用已存的）。校验失败直接 400，不会把半截策略推给卡片。
 
@@ -195,7 +201,7 @@ Agent 侧（`agent/nginx.go` + `agent/acme.go`）：
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/nginx` | `{nodes:[{id,name,cluster,address,listenPort,online,disabled,mother,nginx,status}], certs:[...], acme:{enabled,email,directoryUrl,renewBeforeDays,challenge,dnsZone,dnsReady}}`；`dnsToken` 永不回传 |
+| GET | `/api/nginx` | `{nodes:[{id,name,cluster,address,listenPort,online,disabled,mother,nginx,status}], certs:[...], acme:{enabled,email,directoryUrl,renewBeforeDays,challenge,dnsZone,dnsReady,wildcard}, certGroups:[{base,domains,sites:[{nodeId,nodeName,siteId,name,tls,auto}]}]}`；`dnsToken` 永不回传。`certGroups` 是证书页的行：一个根域名一行，`sites` 标出哪些站点还没开 TLS 或自动证书 |
 | PUT | `/api/nginx/node?id=` | 写入该卡片配置并 `pushAll()`；`{enabled:false}` = 停止并清理 |
 | PUT | `/api/nginx/acme` | 写入全局 ACME 策略，`NormalizeNginxAcme` 校验后落库并 `pushAll()`，返回整份视图；`dnsToken` 留空表示沿用已存的 |
 | DELETE | `/api/nginx/node?id=` | 清空站点并停用（等价于写入 `{enabled:false}`） |
@@ -215,4 +221,5 @@ Agent 侧（`agent/nginx.go` + `agent/acme.go`）：
 - 接管来的文件是只读的：面板列出 `server_name`、端口、目标地址，但不解析成可编辑的站点模型（手写配置里的 `map`、`if`、`rewrite`、`upstream` 无法无损往返）。要改就改原文件，或删掉原文件后在面板里重建站点。
 - 接管时系统 nginx 服务会被停掉，但**不会被 disable**：重启后它可能又自启并抢端口，所以每次协调都会再确认一次它没在跑。想彻底避免就把该服务 `systemctl disable nginx`。
 - `Merge` 编辑（`PUT /api/mesh`）不会丢 nginx：`PreserveServerFields` 在字段缺失时保留原值。
-- 自动证书要求域名解析到该卡片且 `:80` 可达；通配符域名会被拒绝（HTTP-01 无法校验）。
+- 自动证书要求域名能被签发：HTTP-01 需要域名解析到该卡片且 `:80` 可达；泛域名、以及 `http` 策略下的通配 `server_name` 只能用 DNS-01。IP 与不含点的名字不会进证书页，CA 也不会为其签发。
+- 证书页按根域名分组：同一根域名下的站点共用一张证书。若两个站点把不同根域名的名字写在同一个 `server_name` 里，多出来的名字会作为 SAN 追加到主站点的证书上，数量上限沿用每站点 20 个名字。

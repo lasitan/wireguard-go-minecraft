@@ -38,6 +38,18 @@ export function TopologyPage() {
     );
   }
 
+  // The nginx surface owns the whole viewport: while it is open the graph, the
+  // zones and the cards are not rendered at all, so nothing keeps animating
+  // underneath a page nobody can see.
+  if (state.nginxOpen) {
+    return (
+      <div className="stage is-full-panel">
+        {state.err ? <div className="toast error">{state.err}</div> : null}
+        <BottomDock />
+      </div>
+    );
+  }
+
   const m = state.mesh || { revision: 0, nodes: [], links: [], forwards: [] };
   const nodes = m.nodes || [];
   const placed = syncPlacedNodes(m);

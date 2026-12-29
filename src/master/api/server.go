@@ -78,12 +78,21 @@ func NewServer(cfg config.MasterConfig) (*Server, error) {
 	agentHub := hub.NewHub(st, statsSvc)
 	geo := geoip.NewGeoIP(st, cfg.DataDir, cfg.GeoIPDB, !cfg.DisableGeoIPOnline)
 	agentHub.OnPublicIPs = geo.ResolveNode
-	st.SeedAcmePolicy(core.NginxAcme{
+	seed := core.NginxAcme{
 		Enabled:         cfg.ACME.Enabled,
 		Email:           cfg.ACME.Email,
 		DirectoryURL:    cfg.ACME.DirectoryURL,
 		RenewBeforeDays: cfg.ACME.RenewBeforeDays,
-	})
+	}
+	// A fresh panel starts on the shape the UI defaults to: one certificate per
+	// domain covering the root name and its wildcard, which needs DNS-01. An
+	// install that already enabled ACME through master.json keeps its own path,
+	// because a zone and a token cannot come from that file.
+	if !seed.Enabled {
+		seed.Challenge = "dns"
+		seed.Wildcard = true
+	}
+	st.SeedAcmePolicy(seed)
 	relaySvc := &relay.Service{Store: st}
 	s := &Server{
 		cfg:        cfg,

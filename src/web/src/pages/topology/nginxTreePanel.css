@@ -1,30 +1,42 @@
 /*
  * Nginx panel — macOS window idioms: 28px title row, 13px body text, 6/10/12
- * radii, double shadow, one accent. Wide enough for the site editor, scrolls
- * internally, never reflows the stage behind it.
+ * radii, double shadow, one accent. It is a full-screen surface: opening it
+ * replaces the topology instead of floating over it, so the site editor and
+ * the certificate list get the whole viewport. The dock stays on top.
  */
 .nginx-panel {
-  position: absolute;
-  right: 14px;
-  bottom: 88px;
+  position: fixed;
+  inset: 0;
   z-index: 6;
-  width: min(440px, calc(100vw - 28px));
-  max-height: min(660px, calc(100vh - 118px));
   display: flex;
   flex-direction: column;
-  background: rgba(255, 255, 255, 0.82);
-  border: 1px solid rgba(255, 255, 255, 0.68);
-  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.9);
   box-shadow:
     0 1px 0 rgba(255, 255, 255, 0.72) inset,
-    0 1px 2px rgba(27, 36, 48, 0.08),
-    0 18px 40px rgba(27, 36, 48, 0.16);
+    0 1px 2px rgba(27, 36, 48, 0.08);
   backdrop-filter: blur(24px) saturate(1.5);
   -webkit-backdrop-filter: blur(24px) saturate(1.5);
   overflow: hidden;
   pointer-events: auto;
   font-size: 13px;
   color: var(--text);
+}
+/* The dock floats over the bottom edge: the body and the footer keep clear of
+ * it on their own, so the panel needs no second scroll container. */
+.nginx-panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 16px 20px;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+}
+.nginx-panel-foot {
+  display: flex;
+  gap: 8px;
+  padding: 0 16px calc(84px + env(safe-area-inset-bottom, 0px));
+  flex-shrink: 0;
 }
 .nginx-panel-head {
   display: flex;
@@ -98,22 +110,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.nginx-panel-body {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 10px 12px 14px;
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
-  touch-action: pan-y;
-}
-.nginx-panel-foot {
-  display: flex;
-  gap: 8px;
-  padding: 10px 12px 12px;
-  border-top: 1px solid rgba(226, 232, 240, 0.72);
-  flex-shrink: 0;
 }
 
 /* —— 文字 —— */
@@ -598,6 +594,10 @@
 .nginx-linkbtn:hover {
   background: rgba(243, 128, 32, 0.12);
 }
+.nginx-linkbtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
 .nginx-icon-danger {
   flex-shrink: 0;
   width: 20px;
@@ -681,6 +681,63 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* —— 证书分组：一个根域名、一张证书、一组站点 —— */
+.nginx-cert-groups {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.nginx-cert-group {
+  border: 1px solid rgba(226, 232, 240, 0.9);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.62);
+  padding: 6px 8px;
+}
+.nginx-cert-group-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  font-size: 12px;
+}
+.nginx-cert-group-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 590;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nginx-cert-group-domains {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  word-break: break-all;
+}
+.nginx-cert-group-site {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.nginx-cert-group-site:hover {
+  color: var(--accent-deep);
+}
 /* 子卡与母卡在树杈里只差一个字形颜色，尺寸/行高必须一致，避免视觉跳动 */
 .nginx-row.kind-client .nginx-glyph {
   opacity: 0.55;
@@ -736,9 +793,14 @@
  */
 @media (pointer: coarse) {
   .nginx-panel {
-    width: min(520px, calc(100vw - 16px));
-    bottom: 76px;
-    max-height: min(720px, calc(100vh - 96px));
+    /* Full-screen on touch too; only the dock clearance grows. */
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  .nginx-panel-body {
+    padding: 10px 12px 16px;
+  }
+  .nginx-panel-foot {
+    padding: 0 12px calc(96px + env(safe-area-inset-bottom, 0px));
   }
   .nginx-panel-head {
     padding: 12px 12px 10px;
