@@ -47,13 +47,20 @@ var (
 	}
 )
 
+// cfZone is one zone the token can edit. The name is Cloudflare's canonical
+// spelling, not the one the operator typed.
+type cfZone struct {
+	ID   string
+	Name string
+}
+
 type cfClient struct {
 	token string
-	zones map[string]string
+	zones map[string]cfZone
 }
 
 func newCFClient(token string) *cfClient {
-	return &cfClient{token: strings.TrimSpace(token), zones: map[string]string{}}
+	return &cfClient{token: strings.TrimSpace(token), zones: map[string]cfZone{}}
 }
 
 type cfEnvelope struct {
@@ -105,33 +112,110 @@ func (c *cfClient) call(ctx context.Context, method, path string, body any, out 
 	return nil
 }
 
-func (c *cfClient) zoneID(ctx context.Context, zone string) (string, error) {
-	if id, ok := c.zones[zone]; ok {
-		return id, nil
+// resolveZone finds the zone that can hold name. A delegation zone is often its
+// own zone in Cloudflare, but pointing it at a subdomain of a zone this token
+// administers is just as valid for DNS-01: an API token only ever writes inside
+// a zone it can see, so the longest visible parent is used. Typing
+// acme.example.net while the token holds example.net is therefore not an error.
+func (c *cfClient) resolveZone(ctx context.Context, name string) (cfZone, error) {
+	name = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")
+	if name == "" {
+		return cfZone{}, errors.New("acme: dns challenge has no delegation zone")
 	}
+	if z, ok := c.zones[name]; ok {
+		return z, nil
+	}
+	for label := name; strings.Contains(label, "."); {
+		z, found, err := c.lookupZone(ctx, label)
+		if err != nil {
+			return cfZone{}, err
+		}
+		if found {
+			// A record written in a parent zone is shadowed when the delegation
+			// zone is a zone of its own, so say which permission is missing
+			// instead of waiting two minutes for a TXT that can never appear.
+			if z.Name != name && zoneDelegated(ctx, name) {
+				return cfZone{}, fmt.Errorf("%s 是独立 zone，token 看不到它，需要给 token 加上该 zone 的 DNS 编辑权限", name)
+			}
+			c.zones[name] = z
+			return z, nil
+		}
+		label = label[strings.Index(label, ".")+1:]
+		// A bare TLD is never the operator's zone, so the walk stops at two labels.
+		if !strings.Contains(label, ".") {
+			break
+		}
+	}
+	// Nothing visible: name what the token can actually edit, so the operator can
+	// tell a token scope problem from a typo in the delegation zone.
+	if names := c.visibleZones(ctx); len(names) > 0 {
+		return cfZone{}, fmt.Errorf("cloudflare zone %s 不可见，该 token 可编辑 %s", name, strings.Join(names, " "))
+	}
+	return cfZone{}, fmt.Errorf("cloudflare zone %s 不可见，该 token 未授权任何 zone", name)
+}
+
+// zoneDelegated reports whether name carries its own NS delegation. A zone the
+// token cannot see still answers with its nameservers, which is how a record in
+// the parent zone would silently stop being served.
+var zoneDelegated = func(ctx context.Context, name string) bool {
+	q, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if nss, err := dnsResolver.LookupNS(q, name); err == nil && len(nss) > 0 {
+		return true
+	}
+	return false
+}
+
+func (c *cfClient) lookupZone(ctx context.Context, name string) (cfZone, bool, error) {
 	var out []struct {
-		ID string `json:"id"`
+		ID   string `json:"id"`
+		Name string `json:"name"`
 	}
-	if err := c.call(ctx, http.MethodGet, "/zones?name="+url.QueryEscape(zone), nil, &out); err != nil {
-		return "", err
+	if err := c.call(ctx, http.MethodGet, "/zones?name="+url.QueryEscape(name), nil, &out); err != nil {
+		return cfZone{}, false, err
 	}
-	if len(out) == 0 {
-		return "", fmt.Errorf("cloudflare zone %s is not visible to this token", zone)
+	if len(out) == 0 || out[0].ID == "" {
+		return cfZone{}, false, nil
 	}
-	c.zones[zone] = out[0].ID
-	return out[0].ID, nil
+	z := cfZone{ID: out[0].ID, Name: out[0].Name}
+	if z.Name == "" {
+		z.Name = name
+	}
+	return z, true, nil
+}
+
+// visibleZones lists the zone names the token may edit, for error reporting.
+func (c *cfClient) visibleZones(ctx context.Context) []string {
+	var out []struct {
+		Name string `json:"name"`
+	}
+	if err := c.call(ctx, http.MethodGet, "/zones?per_page=20", nil, &out); err != nil {
+		return nil
+	}
+	names := make([]string, 0, len(out))
+	for _, z := range out {
+		if z.Name != "" {
+			names = append(names, z.Name)
+		}
+	}
+	return names
 }
 
 // putTXT creates the challenge record and returns its id for cleanup.
 func (c *cfClient) putTXT(ctx context.Context, zone, name, value string) (string, error) {
-	id, err := c.zoneID(ctx, zone)
+	z, err := c.resolveZone(ctx, zone)
 	if err != nil {
 		return "", err
+	}
+	// Cloudflare rejects a record name outside the zone; catching it here keeps
+	// the message about the operator's delegation zone instead of an API refusal.
+	if name != z.Name && !strings.HasSuffix(name, "."+strings.ToLower(z.Name)) {
+		return "", fmt.Errorf("%s 不在 zone %s 内", name, z.Name)
 	}
 	var rec struct {
 		ID string `json:"id"`
 	}
-	err = c.call(ctx, http.MethodPost, "/zones/"+id+"/dns_records", map[string]any{
+	err = c.call(ctx, http.MethodPost, "/zones/"+z.ID+"/dns_records", map[string]any{
 		"type":    "TXT",
 		"name":    name,
 		"content": value,
@@ -147,11 +231,11 @@ func (c *cfClient) putTXT(ctx context.Context, zone, name, value string) (string
 }
 
 func (c *cfClient) delTXT(ctx context.Context, zone, recID string) error {
-	id, err := c.zoneID(ctx, zone)
+	z, err := c.resolveZone(ctx, zone)
 	if err != nil {
 		return err
 	}
-	return c.call(ctx, http.MethodDelete, "/zones/"+id+"/dns_records/"+recID, nil, nil)
+	return c.call(ctx, http.MethodDelete, "/zones/"+z.ID+"/dns_records/"+recID, nil, nil)
 }
 
 // challengeRecordName is where the TXT must go. A published CNAME wins, so a

@@ -103,3 +103,101 @@ func TestCloudflareReportsErrors(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 }
+
+// A delegation zone that is a subdomain of the zone the token holds must still
+// work: the TXT is written into the parent zone under its full name, because a
+// Cloudflare token can only write inside a zone it can see.
+func TestCloudflareZoneWalk(t *testing.T) {
+	var posted map[string]any
+	var quitPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/zones" && r.URL.Query().Get("name") == "example.net":
+			_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"zone1","name":"example.net"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/zones" && r.URL.Query().Get("name") != "":
+			_, _ = w.Write([]byte(`{"success":true,"result":[]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/zones":
+			_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"zone1","name":"example.net"},{"id":"zone2","name":"other.org"}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/zones/zone1/dns_records":
+			_ = json.NewDecoder(r.Body).Decode(&posted)
+			_, _ = w.Write([]byte(`{"success":true,"result":{"id":"rec1"}}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/zones/zone1/dns_records/rec1":
+			quitPath = r.URL.Path
+			_, _ = w.Write([]byte(`{"success":true,"result":{"id":"rec1"}}`))
+		default:
+			t.Errorf("unexpected call %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	oldBase := cfAPIBase
+	cfAPIBase = srv.URL
+	defer func() { cfAPIBase = oldBase }()
+	oldNS := zoneDelegated
+	zoneDelegated = func(context.Context, string) bool { return false }
+	defer func() { zoneDelegated = oldNS }()
+
+	ctx := context.Background()
+	c := newCFClient("tok")
+	recID, err := c.putTXT(ctx, "acme.example.net", "a.example.com.acme.example.net", "value")
+	if err != nil || recID != "rec1" {
+		t.Fatalf("putTXT via parent zone = %q, %v", recID, err)
+	}
+	if posted["name"] != "a.example.com.acme.example.net" || posted["type"] != "TXT" {
+		t.Fatalf("posted record = %+v", posted)
+	}
+	if err := c.delTXT(ctx, "acme.example.net", recID); err != nil || quitPath == "" {
+		t.Fatalf("delTXT = %v %q", err, quitPath)
+	}
+
+	// A name outside the resolved zone is refused before the API call.
+	if _, err := c.putTXT(ctx, "acme.example.net", "a.example.org", "v"); err == nil {
+		t.Fatal("expected an error for a name outside the zone")
+	}
+}
+
+// A delegation zone that answers with its own nameservers is a zone of its own:
+// writing in the parent would be shadowed, so the error asks for the missing
+// permission instead.
+func TestCloudflareRefusesShadowedZone(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("name") == "example.net" {
+			_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"zone1","name":"example.net"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"success":true,"result":[]}`))
+	}))
+	defer srv.Close()
+	oldBase := cfAPIBase
+	cfAPIBase = srv.URL
+	defer func() { cfAPIBase = oldBase }()
+	oldNS := zoneDelegated
+	zoneDelegated = func(context.Context, string) bool { return true }
+	defer func() { zoneDelegated = oldNS }()
+
+	_, err := newCFClient("tok").putTXT(context.Background(), "acme.example.net", "a.example.com.acme.example.net", "v")
+	if err == nil || !strings.Contains(err.Error(), "独立 zone") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+// Nothing visible: the error names the zones the token may edit, so a scope
+// problem reads differently from a typo.
+func TestCloudflareZoneNotVisible(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("name") != "" {
+			_, _ = w.Write([]byte(`{"success":true,"result":[]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"z","name":"example.net"}]}`))
+	}))
+	defer srv.Close()
+	oldBase := cfAPIBase
+	cfAPIBase = srv.URL
+	defer func() { cfAPIBase = oldBase }()
+
+	_, err := newCFClient("tok").putTXT(context.Background(), "acme.example.org", "a.acme.example.org", "v")
+	if err == nil || !strings.Contains(err.Error(), "example.net") {
+		t.Fatalf("error does not name the visible zone: %v", err)
+	}
+}

@@ -76,6 +76,7 @@ flowchart LR
 - **路径约定**：`core.AcmeCertBase(domain)` = `/etc/lasitan/nginx/certs/acme/<domain>`，`domain` 是证书组的根域名（`wildcard:false` 时是站点首个名字）；Master 渲染配置时也按同一函数取路径，两边不会漂移。
 - **webroot 只属于 HTTP-01**：`/etc/lasitan/nginx/acme`。HTTP-01 时主配置加一个 `listen 80 default_server` 的兜底 server，每个站点块插入 `location ^~ /.well-known/acme-challenge/`；**DNS-01 时这两处都不渲染**，卡片不再为校验开 80。首次签发时 nginx 可能还没起来，`serveChallenge()` 会额外尝试临时占用 `:80`。
 - **DCV 委派约定**：TXT 落在 `<域名>.<委派区>`（如 `a.example.com.acme.example.net`）。卡片先查 `_acme-challenge.<域名>` 的真实 CNAME：指向委派区内就按真实目标写；没配 CNAME 就按上面的约定名写；指到委派区以外则直接报错，不往错区里写。写完用 `1.1.1.1` 轮询到 TXT 可见才应答校验，校验完成后按记录 id 删除。
+- **委派区不必自己是 zone**：Cloudflare 的 token 只能在它可见的 zone 里写记录，所以委派区填的是某个 zone 的子域时（例如填 `acme.kongchengli.cn`、token 管的是 `kongchengli.cn`），卡片会逐级向上找到这个 token 能编辑的那个 zone，记录仍写到完整名字 `…acme.kongchengli.cn`。若该子域本身已是独立 zone（有自己的 NS）而 token 看不到它，父 zone 里写的记录会被遮蔽，卡片直接报「需给 token 加上该 zone 的 DNS 编辑权限」，不等两分钟后超时。一个 zone 都看不到时，报错会列出该 token 实际可编辑的 zone 名，便于区分权限问题与拼写错误。
 - **令牌是密文**：Cloudflare API Token（只需该委派区的 `Zone.DNS` 编辑权限）存在 Master 的 `meta` 里，随策略下发给卡片；`GET /api/nginx` 只回 `dnsReady`，永远不回 token。面板留空保存表示沿用已存 token，不会被清掉。
 - **续期窗口**：`renewBeforeDays`（默认 30，上限 90，卡片侧同样按 89 天硬上限收敛）。每次 reconcile 都会检查到期时间，进入窗口就重新签发；续期成功会强制 reload。DNS-01 的订单预算放宽到 6 分钟，等传播用。
 - **失败降级**：签发失败时若本地没有证书，会写一张 7 天自签证书，让 `nginx -t` 能过、站点能起，同时把错误写进 `NginxStatus.certs[].error` 并在面板上显示。ACME 出错**不会**让隧道 revision 失败。自签占位证书**不算已签发**（发行者等于主体即视为占位），下一次下发会重新尝试续期，占位证书不会把重试卡住一星期。
@@ -181,6 +182,7 @@ Agent 侧（`agent/nginx.go` + `agent/acme.go`）：
 3. **导入即属本项目**：复制到 `/etc/lasitan/nginx/imported/<文件名>-<key 哈希前 6 位>.conf`，字节不变，只做三件事——去掉 `listen` 上的 `default_server`（默认 server 归纳管配置，两份默认会让 `nginx -t` 直接拒绝整棵树），丢掉 `*_temp_path`（它指向发行版自己的 `/var/lib/nginx`，nginx 启动时要把它 chown 给 worker 用户，没权限就报 `chown(...) failed (1: Operation not permitted)` 整份拒绝；纳管主配置已把临时目录设在自己的树里），丢掉发行版自带的欢迎页（`default` + `server_name _`）。
 4. **把上游名一起搬过来**：老站点的 `proxy_pass http://lightsail_backend` 依赖 http 级的 `upstream` 块，而这些块常在主配置的 `http{}` 里内联（或落在别的 `*.conf`）。`imported/00-shared.conf` 汇总 `upstream` / `map` / `geo` 块与 `log_format`、`limit_*_zone`、`*_cache_path` 这些可被引用的 http 级定义，按名字去重（site 文件里已经定义的不会重复搬，重名 upstream 会整份拒绝），文件名以 `00-` 开头保证先于站点加载。缺了这一步 nginx 会报 `host not found in upstream "<名字>"`。
 5. **让出端口**：`systemctl stop nginx` → `service nginx stop` → `rc-service nginx stop` → `/etc/init.d/nginx stop`，都不行就按 pid 文件发 SIGTERM。停不下来就报错，而不是假装成功。
+5.1. **启动前再抢一次端口**：老实例可能在「停掉」与「启动」之间被 `Restart=always` 拉回来，也可能它的 pid 文件已经丢了，于是 `pidRunning()` 判死、`:80` 其实还被占着，此时启动会报 `bind() to 0.0.0.0:80 failed (98: Address already in use)`。`agent/nginx_port.go` 会按 nginx 报错里的端口号查出监听者：是 nginx 就按 `systemctl stop nginx` 加 master 的 SIGTERM/SIGKILL 收掉，等端口空出来后**再启动一次**；不是 nginx 则不动它，直接把「80 端口被 xxx 占用」并入错误上报，交由现场处理。
 6. **一起加载**：生成的 `nginx.conf` 里多一行 `include /etc/lasitan/nginx/imported/*.conf;`，于是老站点继续对外服务，只是进程换成了纳管实例。
 7. **按文件兜底**：万一某个接管文件真和纳管站点冲突（语法错误、遗留端口），`nginx -t` 失败后会**逐个**把 imported 里的文件挪走再验：挪掉哪个能过，就把哪个留在 `imported.off/`，其余原样放回。只牺牲真正有问题的那几个文件，状态里写明 `importError` 与每个文件的 `rejected`，不会因为一个坏文件让整台卡片没有 nginx。
 8. **记住谁被接管**：`/etc/lasitan/nginx/.adopted` 记下原配置目录，停用纳管时用它把系统 nginx 重新拉起来。

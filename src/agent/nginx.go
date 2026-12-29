@@ -639,20 +639,7 @@ func forceWorkerUser() bool {
 func reloadOrStart(running bool) error {
 	arg := "-s"
 	if !running {
-		// Plain start: nginx forks into the background using our pid file.
-		cmd, err := privilegedCommand("nginx", "-c", core.NginxConf)
-		if err != nil {
-			return fmt.Errorf("nginx start: %v", err)
-		}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("nginx start: %s", nginxReason(string(out)))
-		}
-		time.Sleep(150 * time.Millisecond)
-		if !pidRunning() {
-			return fmt.Errorf("nginx start: process not running after start")
-		}
-		return nil
+		return startNginx()
 	}
 	cmd, err := privilegedCommand("nginx", arg, "reload", "-c", core.NginxConf)
 	if err != nil {
@@ -660,6 +647,43 @@ func reloadOrStart(running bool) error {
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("nginx reload: %s", nginxReason(string(out)))
+	}
+	return nil
+}
+
+// startNginx starts the managed instance, taking back a port a leftover nginx
+// still holds. A card that already ran nginx can keep that master alive past its
+// pid file — the distro unit autostarts on boot, or an operator stopped the
+// service before the file was written — and our own pid file then looks dead
+// while :80 is busy. That leftover is stopped and the start retried once.
+func startNginx() error {
+	err := startNginxOnce()
+	if err == nil {
+		return nil
+	}
+	freed, held := reclaimBusyPorts(err.Error())
+	if held != "" {
+		return fmt.Errorf("%s，%s", err.Error(), held)
+	}
+	if !freed {
+		return err
+	}
+	return startNginxOnce()
+}
+
+// startNginxOnce runs a plain start and confirms the master came up.
+func startNginxOnce() error {
+	cmd, err := privilegedCommand("nginx", "-c", core.NginxConf)
+	if err != nil {
+		return fmt.Errorf("nginx start: %v", err)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("nginx start: %s", nginxReason(string(out)))
+	}
+	time.Sleep(150 * time.Millisecond)
+	if !pidRunning() {
+		return fmt.Errorf("nginx start: process not running after start")
 	}
 	return nil
 }
