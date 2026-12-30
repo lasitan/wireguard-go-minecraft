@@ -178,7 +178,9 @@ func TestNginxViewCertGroups(t *testing.T) {
 	if g.Base != "example.com" {
 		t.Fatalf("base = %q", g.Base)
 	}
-	want := []string{"example.com", "*.example.com", "www.example.com", "api.example.com"}
+	// The concrete names are covered by the wildcard, so the row asks for the two
+	// names an order may actually contain.
+	want := []string{"example.com", "*.example.com"}
 	if len(g.Domains) != len(want) {
 		t.Fatalf("domains = %v, want %v", g.Domains, want)
 	}

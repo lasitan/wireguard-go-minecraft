@@ -818,7 +818,42 @@ func AutoCertGroup(serverName string, wildcard bool) (string, []string, error) {
 	for _, n := range names {
 		domains = mergeDomains(domains, []string{n})
 	}
-	return apex, domains, nil
+	return apex, PruneWildcardCovered(domains), nil
+}
+
+// PruneWildcardCovered drops the names a wildcard in the same set already
+// covers. A CA refuses such an order outright: asking for both *.example.com and
+// www.example.com is "redundant with a wildcard domain in the same request",
+// and the concrete name proves nothing the wildcard does not already prove.
+// The apex itself is never covered by its own wildcard, so it stays.
+func PruneWildcardCovered(names []string) []string {
+	wild := map[string]bool{}
+	for _, n := range names {
+		if strings.HasPrefix(n, "*.") {
+			wild[strings.TrimPrefix(n, "*.")] = true
+		}
+	}
+	if len(wild) == 0 {
+		return names
+	}
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		if strings.HasPrefix(n, "*.") {
+			out = append(out, n)
+			continue
+		}
+		covered := false
+		for base := range wild {
+			if n != base && strings.HasSuffix(n, "."+base) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // RenderNginx turns one card's admin config into the files the agent writes.
@@ -886,7 +921,9 @@ func RenderNginx(cfg *NginxConfig, certs map[string]NginxCert, acme *NginxAcme, 
 	sort.Slice(out.Certs, func(i, j int) bool { return out.Certs[i].ID < out.Certs[j].ID })
 	sort.Strings(autoOrder)
 	for _, base := range autoOrder {
-		out.AcmeDomains = append(out.AcmeDomains, NginxAcmeRequest{SiteID: base, Domains: auto[base]})
+		// Sites of the same apex are merged, so the wildcard of one site can cover
+		// the concrete name of another; the order must not carry both.
+		out.AcmeDomains = append(out.AcmeDomains, NginxAcmeRequest{SiteID: base, Domains: PruneWildcardCovered(auto[base])})
 	}
 	out.Acme = acme
 	out.Files = files

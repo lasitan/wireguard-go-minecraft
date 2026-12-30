@@ -46,7 +46,9 @@ func TestAutoCertGroupWildcard(t *testing.T) {
 	if base != "example.com" {
 		t.Fatalf("base = %q, want example.com", base)
 	}
-	want := []string{"example.com", "*.example.com", "www.example.com", "api.example.com"}
+	// www/api are covered by the wildcard, so they must not be asked for
+	// separately: the CA refuses such an order as redundant.
+	want := []string{"example.com", "*.example.com"}
 	if len(domains) != len(want) {
 		t.Fatalf("domains = %v, want %v", domains, want)
 	}
@@ -71,6 +73,66 @@ func TestAutoCertGroupWildcard(t *testing.T) {
 	// HTTP-01 cannot authorize a wildcard, so the name is refused there.
 	if _, _, err := AutoCertGroup("*.example.com", false); err == nil {
 		t.Fatal("wildcard server_name accepted without the wildcard policy")
+	}
+}
+
+// A subdomain of a larger owned domain is covered by that domain's wildcard, and
+// the CA names exactly this case when it refuses an order.
+func TestAutoCertGroupDropsNameCoveredByWildcard(t *testing.T) {
+	base, domains, err := AutoCertGroup("fuhwa.lasitan.com", true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if base != "lasitan.com" {
+		t.Fatalf("base = %q, want lasitan.com", base)
+	}
+	if len(domains) != 2 || domains[0] != "lasitan.com" || domains[1] != "*.lasitan.com" {
+		t.Fatalf("domains = %v", domains)
+	}
+}
+
+// Two sites of the same apex are merged into one order, so the wildcard of one
+// can cover the concrete name of the other.
+func TestRenderPrunesCoveredNames(t *testing.T) {
+	acme := &NginxAcme{Enabled: true, Challenge: "dns", DNSZone: "acme.example.net", DNSToken: "token", Wildcard: true}
+	cfg := &NginxConfig{Enabled: true, Sites: []NginxSite{
+		autoSite("s1", "lasitan.com"),
+		autoSite("s2", "fuhwa.lasitan.com"),
+	}}
+	d, err := RenderNginx(cfg, nil, acme, "card")
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if len(d.AcmeDomains) != 1 {
+		t.Fatalf("acme requests = %+v", d.AcmeDomains)
+	}
+	got := d.AcmeDomains[0].Domains
+	if len(got) != 2 || got[0] != "lasitan.com" || got[1] != "*.lasitan.com" {
+		t.Fatalf("domains = %v", got)
+	}
+}
+
+func TestPruneWildcardCovered(t *testing.T) {
+	cases := []struct {
+		in   []string
+		want []string
+	}{
+		{[]string{"example.com", "*.example.com"}, []string{"example.com", "*.example.com"}},
+		{[]string{"example.com", "*.example.com", "a.example.com"}, []string{"example.com", "*.example.com"}},
+		{[]string{"a.example.com", "*.example.com", "b.example.org"}, []string{"*.example.com", "b.example.org"}},
+		{[]string{"www.example.com", "api.example.com"}, []string{"www.example.com", "api.example.com"}},
+		{[]string{"*.example.com", "*.example.com"}, []string{"*.example.com", "*.example.com"}},
+	}
+	for _, c := range cases {
+		got := PruneWildcardCovered(c.in)
+		if len(got) != len(c.want) {
+			t.Fatalf("PruneWildcardCovered(%v) = %v, want %v", c.in, got, c.want)
+		}
+		for i := range c.want {
+			if got[i] != c.want[i] {
+				t.Fatalf("PruneWildcardCovered(%v) = %v, want %v", c.in, got, c.want)
+			}
+		}
 	}
 }
 

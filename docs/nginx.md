@@ -79,6 +79,8 @@ flowchart LR
 
 **一张证书一个根域名**：`wildcard: true` 时，同一根域名下的所有站点共用一张证书，名字集合是「根域名 + `*.根域名` + 各站点名」，文件按根域名命名（`certs/acme/example.com.crt`）。所以 `www.example.com` 与 `api.example.com` 只签一次，`a.b.example.com` 也在里面。根域名由 `core.CertApex` 取可注册后缀的最后两段（`com.cn`、`co.uk` 这类两段公共后缀单独列了表）。`wildcard: false` 时退回按站点 `server_name` 逐站点签发。泛域名只能走 DNS-01，`http` 策略下打开泛域名会被 `NormalizeNginxAcme` 拒绝。
 
+**被泛域名覆盖的具体名字必须去掉**：CA 会拒绝同时要 `*.example.com` 和 `www.example.com` 的订单（`Domain name "www.example.com" is redundant with a wildcard domain in the same request`），而具体名字并不能多证明什么。所以 `PruneWildcardCovered()` 在两组位置剪掉这类名字：渲染时（`AutoCertGroup` 与同一根域名的多站点合并之后）以及卡片签发前（历史下发的旧名单也能自愈）。根域名本身不被自己的泛域名覆盖，会保留。副作用是「站点名是子域、泛域名开关打开」时，那张证书就是它所属可注册域的根域名与泛域名，例如站点 `fuhwa.lasitan.com` 的证书是 `lasitan.com` + `*.lasitan.com`，校验名也是 `_acme-challenge.lasitan.com`。
+
 流程：
 
 ```mermaid

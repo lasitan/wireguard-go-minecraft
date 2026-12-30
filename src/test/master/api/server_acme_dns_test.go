@@ -52,10 +52,44 @@ func masterPolicy(listen string) map[string]any {
 	}
 }
 
+// stopBuiltinDNS puts the policy back on the Cloudflare path so the fixture does
+// not leave a listener behind for the next test.
+func stopBuiltinDNS(t *testing.T, c *apiClient) {
+	t.Helper()
+	t.Cleanup(func() {
+		c.do(http.MethodPut, "/api/nginx/acme", map[string]any{
+			"enabled":     true,
+			"challenge":   "dns",
+			"dnsZone":     "acme.example.net",
+			"dnsProvider": "cloudflare",
+			"dnsToken":    "token",
+		}, nil)
+	})
+}
+
+// startBuiltinDNS saves a master policy and retries on another port when the
+// port it picked was taken between the probe and the bind.
+func startBuiltinDNS(t *testing.T, c *apiClient) nginxDNSView {
+	t.Helper()
+	var out nginxDNSView
+	for i := 0; i < 5; i++ {
+		out = nginxDNSView{}
+		if code := c.do(http.MethodPut, "/api/nginx/acme", masterPolicy(freeAddr(t)), &out); code != 200 {
+			t.Fatalf("put master policy: %d %+v", code, out)
+		}
+		if out.DNS.Running {
+			return out
+		}
+	}
+	t.Fatalf("built-in dns did not start: %+v", out.DNS)
+	return out
+}
+
 // A policy that points DNS-01 at Master must bring the built-in server up, and
 // the panel view must say where it answers and how the parent zone delegates.
 func TestNginxAcmeMasterDNSStarts(t *testing.T) {
 	s, c := newAPIFixture(t)
+	stopBuiltinDNS(t, c)
 
 	var out nginxDNSView
 	body := masterPolicy(freeAddr(t))
@@ -71,7 +105,9 @@ func TestNginxAcmeMasterDNSStarts(t *testing.T) {
 		t.Fatalf("stored policy: %+v", got)
 	}
 	if !out.DNS.Running {
-		t.Fatalf("built-in dns did not start: %+v", out.DNS)
+		// A port can be taken between the probe and the bind; one retry is enough
+		// to tell that apart from a policy that cannot start at all.
+		out = startBuiltinDNS(t, c)
 	}
 	if out.DNS.Zone != "acme.example.net" || out.DNS.NS != "ns1.acme.example.net" || out.DNS.NSIP != "203.0.113.7" {
 		t.Fatalf("dns status: %+v", out.DNS)
@@ -113,10 +149,9 @@ func TestNginxAcmeMasterDNSStarts(t *testing.T) {
 // same way; no browser session and no third-party token are involved.
 func TestAcmeTXTWithNodeToken(t *testing.T) {
 	s, c := newAPIFixture(t)
+	stopBuiltinDNS(t, c)
 
-	if code := c.do(http.MethodPut, "/api/nginx/acme", masterPolicy(freeAddr(t)), nil); code != 200 {
-		t.Fatalf("put master policy: %d", code)
-	}
+	startBuiltinDNS(t, c)
 
 	node, err := s.Store().Enroll("card", core.RoleClient, "", 0)
 	if err != nil {
@@ -177,7 +212,7 @@ func TestAcmeTXTWithNodeToken(t *testing.T) {
 // a silently dead zone.
 func TestNginxAcmeMasterDNSBindFailure(t *testing.T) {
 	_, c := newAPIFixture(t)
-
+	stopBuiltinDNS(t, c)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

@@ -86,7 +86,11 @@ func (a *acmeIssuer) ensure(reqs []core.NginxAcmeRequest, acmeOn bool) ([]core.N
 		}
 		base := core.AcmeCertBase(primary)
 		certPath, keyPath := base+".crt", base+".key"
-		report := core.NginxCertReport{Domains: req.Domains}
+		// A config compiled before the pruner ran can still carry a concrete name
+		// its own wildcard covers, which the CA rejects as redundant. Pruning here
+		// heals that without waiting for a re-render.
+		domains := core.PruneWildcardCovered(req.Domains)
+		report := core.NginxCertReport{Domains: domains}
 
 		notAfter, haveCert := readCertNotAfter(certPath)
 		if haveCert {
@@ -99,7 +103,7 @@ func (a *acmeIssuer) ensure(reqs []core.NginxAcmeRequest, acmeOn bool) ([]core.N
 				// on a short-lived self-signed placeholder, but write it once so a
 				// retry loop does not rewrite the same files on every sync.
 				if _, statErr := os.Stat(certPath); statErr != nil {
-					if err := writeSelfSigned(base, req.Domains); err != nil {
+					if err := writeSelfSigned(base, domains); err != nil {
 						report.Error = "self-signed placeholder: " + err.Error()
 					}
 				}
@@ -114,14 +118,14 @@ func (a *acmeIssuer) ensure(reqs []core.NginxAcmeRequest, acmeOn bool) ([]core.N
 				budget = acmeDNSTimeout
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), budget)
-			err := a.issue(ctx, req.Domains, certPath, keyPath)
+			err := a.issue(ctx, domains, certPath, keyPath)
 			cancel()
 			if err != nil {
 				report.Error = err.Error()
 				if !haveCert {
 					// Keep nginx startable; the next sync tries the order again
 					// because a self-signed placeholder is not a usable certificate.
-					_ = writeSelfSigned(base, req.Domains)
+					_ = writeSelfSigned(base, domains)
 				}
 			} else {
 				haveCert = true
