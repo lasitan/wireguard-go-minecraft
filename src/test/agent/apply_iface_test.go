@@ -8,7 +8,7 @@ import (
 )
 
 func TestApplyUsesLocalIface(t *testing.T) {
-	a := NewApplier(nil, nil, "lc0", nil, nil, "")
+	a := NewApplier(nil, nil, "lc0", nil, nil, "", "")
 	d := &core.DesiredConfig{Revision: 3, InterfaceName: "wg0"}
 	got := a.WithLocalIface(d)
 	if got.InterfaceName != "lc0" || got.Revision != 3 {
@@ -23,7 +23,7 @@ func TestApplyUsesLocalIface(t *testing.T) {
 }
 
 func TestApplyFallsBackToMasterIface(t *testing.T) {
-	a := NewApplier(nil, nil, "", nil, nil, "")
+	a := NewApplier(nil, nil, "", nil, nil, "", "")
 	if got := a.WithLocalIface(&core.DesiredConfig{InterfaceName: "wg0"}); got.InterfaceName != "wg0" {
 		t.Fatalf("got %q", got.InterfaceName)
 	}

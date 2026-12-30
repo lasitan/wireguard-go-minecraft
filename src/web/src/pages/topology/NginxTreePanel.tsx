@@ -16,6 +16,7 @@ import type {
   NginxCertReport,
   NginxCertSiteRef,
   NginxConfig,
+  NginxDNSStatus,
   NginxGRPC,
   NginxHTTP,
   NginxNode,
@@ -495,6 +496,7 @@ export function NginxTreePanel({ onClose }: { onClose: () => void }) {
 
         <AcmeSettings
           acme={acme}
+          dns={view?.dns}
           onSaved={(v) => {
             setView(v);
             setNote("已保存并下发");
@@ -820,6 +822,13 @@ function CertApply({
               <div className="nginx-cert-group-row">
                 <span className="nginx-cert-group-domains">{g.domains.join(" ")}</span>
               </div>
+              {acme.challenge === "dns" && acme.dnsZone ? (
+                <div className="nginx-cert-group-row">
+                  <span className="nginx-cert-cname">
+                    {`_acme-challenge.${g.base} CNAME ${g.base}.${acme.dnsZone.replace(/\.$/, "").toLowerCase()}`}
+                  </span>
+                </div>
+              ) : null}
               {g.sites.map((ref) => (
                 <div className="nginx-cert-group-row" key={ref.nodeId + ref.siteId}>
                   <button
@@ -1566,9 +1575,11 @@ function CertLibrary({
  */
 function AcmeSettings({
   acme,
+  dns,
   onSaved,
 }: {
   acme: NginxAcmePolicy;
+  dns?: NginxDNSStatus;
   onSaved: (v: NginxView) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -1590,11 +1601,29 @@ function AcmeSettings({
       renewBeforeDays: acme.renewBeforeDays,
       challenge: acme.challenge,
       dnsZone: acme.dnsZone,
+      dnsProvider: acme.dnsProvider,
+      dnsListen: acme.dnsListen,
+      dnsNs: acme.dnsNs,
+      dnsNsIp: acme.dnsNsIp,
       wildcard: acme.wildcard,
     });
-  }, [acme.enabled, acme.email, acme.directoryUrl, acme.renewBeforeDays, acme.challenge, acme.dnsZone, acme.wildcard, dirty]);
+  }, [
+    acme.enabled,
+    acme.email,
+    acme.directoryUrl,
+    acme.renewBeforeDays,
+    acme.challenge,
+    acme.dnsZone,
+    acme.dnsProvider,
+    acme.dnsListen,
+    acme.dnsNs,
+    acme.dnsNsIp,
+    acme.wildcard,
+    dirty,
+  ]);
 
-  const dns = (draft.challenge ?? "http") === "dns";
+  const dnsOn = (draft.challenge ?? "http") === "dns";
+  const local = dnsOn && (draft.dnsProvider ?? "") === "master";
 
   function edit(patch: Partial<NginxAcmePolicy>) {
     setDraft((d) => ({ ...d, ...patch }));
@@ -1613,8 +1642,12 @@ function AcmeSettings({
         renewBeforeDays: Number(draft.renewBeforeDays) || 0,
         challenge: draft.challenge ?? "http",
         dnsZone: (draft.dnsZone ?? "").trim(),
-        dnsToken: token.trim(),
-        wildcard: dns ? Boolean(draft.wildcard) : false,
+        dnsProvider: local ? "master" : "cloudflare",
+        dnsListen: local ? (draft.dnsListen ?? "").trim() : "",
+        dnsNs: local ? (draft.dnsNs ?? "").trim() : "",
+        dnsNsIp: local ? (draft.dnsNsIp ?? "").trim() : "",
+        dnsToken: local ? "" : token.trim(),
+        wildcard: dnsOn ? Boolean(draft.wildcard) : false,
       });
       setDirty(false);
       setToken("");
@@ -1689,40 +1722,93 @@ function AcmeSettings({
               hint="开启后每张证书覆盖根域名与 *.根域名，同根域名的所有站点共用一张证书；泛域名只能走 DNS-01。"
             >
               <Switch
-                checked={Boolean(draft.wildcard) && dns}
-                disabled={!dns}
+                checked={Boolean(draft.wildcard) && dnsOn}
+                disabled={!dnsOn}
                 onChange={(v) => edit({ wildcard: v })}
               />
             </Field>
-            {dns ? (
+            {dnsOn ? (
               <>
-                <Field label="委派区" hint="Cloudflare 上的委派区，TXT 落在「域名.委派区」，站点侧配 _acme-challenge 的 CNAME 指向这里。">
+                <Field
+                  label="委派区"
+                  hint="TXT 落在「域名.委派区」；站点侧配 _acme-challenge 的 CNAME 指向这条名字。一个委派区可服务任意多个域名。"
+                >
                   <input
                     className="nginx-input"
                     value={draft.dnsZone ?? ""}
                     onChange={(e) => edit({ dnsZone: e.target.value })}
                   />
                 </Field>
-                <Field
-                  label="API Token"
-                  hint="Cloudflare API Token，权限只需 Zone.DNS 编辑该委派区。留空保存则沿用已存 Token。"
-                >
-                  <input
+                <Field label="验证服务" hint="本机 DNS 由 master 自己应答委派区的校验记录，不需要第三方账号。">
+                  <select
                     className="nginx-input"
-                    type="password"
-                    autoComplete="off"
-                    placeholder={acme.dnsReady ? "已保存" : ""}
-                    value={token}
-                    onChange={(e) => {
-                      setToken(e.target.value);
-                      setDirty(true);
-                      setErr("");
-                    }}
-                  />
+                    value={local ? "master" : "cloudflare"}
+                    onChange={(e) => edit({ dnsProvider: e.target.value })}
+                  >
+                    <option value="cloudflare">运营商 API</option>
+                    <option value="master">本机 DNS</option>
+                  </select>
                 </Field>
+                {local ? (
+                  <>
+                    <Field label="监听地址" hint="master 内置 DNS 的监听地址，缺省 :53，需要 UDP 与 TCP 都放行。">
+                      <input
+                        className="nginx-input"
+                        placeholder=":53"
+                        value={draft.dnsListen ?? ""}
+                        onChange={(e) => edit({ dnsListen: e.target.value })}
+                      />
+                    </Field>
+                    <Field label="NS 名称" hint="委派区在上级域委派给的 NS 名字，需与 master 公网地址对应。">
+                      <input
+                        className="nginx-input"
+                        value={draft.dnsNs ?? ""}
+                        onChange={(e) => edit({ dnsNs: e.target.value })}
+                      />
+                    </Field>
+                    <Field label="NS 地址" hint="NS 名称对应的 A 记录地址，即 master 的公网 IP。">
+                      <input
+                        className="nginx-input"
+                        value={draft.dnsNsIp ?? ""}
+                        onChange={(e) => edit({ dnsNsIp: e.target.value })}
+                      />
+                    </Field>
+                  </>
+                ) : (
+                  <Field
+                    label="API Token"
+                    hint="Cloudflare API Token，权限只需 Zone.DNS 编辑该委派区。留空保存则沿用已存 Token。"
+                  >
+                    <input
+                      className="nginx-input"
+                      type="password"
+                      autoComplete="off"
+                      placeholder={acme.dnsReady ? "已保存" : ""}
+                      value={token}
+                      onChange={(e) => {
+                        setToken(e.target.value);
+                        setDirty(true);
+                        setErr("");
+                      }}
+                    />
+                  </Field>
+                )}
               </>
             ) : null}
           </div>
+          {local ? (
+            <div className="nginx-dns-status">
+              <span className={`nginx-badge${dns?.running ? " is-ok" : " is-idle"}`}>
+                {dns?.running ? "运行中" : "未运行"}
+              </span>
+              <span className="nginx-row-meta">{dns?.listen || "—"}</span>
+              <span className="nginx-row-meta">
+                {dns?.ns ? `${dns.ns} ${dns.nsIp ?? ""}` : "—"}
+              </span>
+              <span className="nginx-row-meta">{`记录 ${dns?.records?.length ?? 0}`}</span>
+            </div>
+          ) : null}
+          {local && dns?.error ? <p className="nginx-error">{dns.error}</p> : null}
           <div className="nginx-acme-actions">
             <button type="button" className="nginx-apply" disabled={busy || !dirty} onClick={() => void save()}>
               {busy ? "保存中…" : "保存"}

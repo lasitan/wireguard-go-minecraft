@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"golang.zx2c4.com/wireguard/src/core"
+	"golang.zx2c4.com/wireguard/src/master/dnssrv"
 )
 
 // acmePolicy is what the UI needs to know about automatic certificates. The DNS
@@ -40,6 +41,8 @@ type nginxView struct {
 	// CertGroups is every certificate the panel can apply for: one row per
 	// registrable domain, listing the sites that have to serve it.
 	CertGroups []nginxCertGroup `json:"certGroups"`
+	// DNS is Master's built-in authoritative zone, when the policy uses it.
+	DNS *dnssrv.Status `json:"dns,omitempty"`
 }
 
 // nginxCertGroup is one certificate to apply for and deploy. Base is the
@@ -80,6 +83,10 @@ func (s *Server) handleNginx(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) nginxView() (nginxView, error) {
 	out := nginxView{Nodes: []nginxNodeView{}, Certs: []core.NginxCert{}, Acme: s.acmePolicy(), CertGroups: []nginxCertGroup{}}
+	if s.dns != nil {
+		st := s.dns.Status()
+		out.DNS = &st
+	}
 	m := s.store.Snapshot()
 	statuses := s.hub.NginxStatuses()
 	for _, n := range m.Nodes {
@@ -259,6 +266,9 @@ func (s *Server) handleNginxAcme(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
+		// Master's own DNS follows the stored policy: switching provider, zone or
+		// listen address takes effect here, and a bind failure shows in the view.
+		s.configureDNS(p)
 		s.pushAll()
 		view, err := s.nginxView()
 		if err != nil {

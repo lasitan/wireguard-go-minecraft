@@ -45,10 +45,14 @@ const (
 type acmeIssuer struct {
 	mu     sync.Mutex
 	policy core.NginxAcme
+	// masterURL / masterKey are how a card reaches Master's own API. They are
+	// used only when the delegation zone is served by Master's built-in DNS.
+	masterURL string
+	masterKey string
 }
 
-func newAcmeIssuer(p *core.NginxAcme) *acmeIssuer {
-	is := &acmeIssuer{}
+func newAcmeIssuer(p *core.NginxAcme, masterURL, masterKey string) *acmeIssuer {
+	is := &acmeIssuer{masterURL: masterURL, masterKey: masterKey}
 	if p != nil {
 		is.policy = *p
 	}

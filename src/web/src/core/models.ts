@@ -361,12 +361,30 @@ export type NginxAcmePolicy = {
   /** "http" or "dns"; dns validates through the CNAME delegation zone. */
   challenge?: string;
   dnsZone?: string;
+  /** Who answers for dnsZone: "cloudflare" edits it by API, "master" serves it. */
+  dnsProvider?: string;
+  /** Where master's own authoritative DNS answers, default ":53". */
+  dnsListen?: string;
+  /** Nameserver the parent zone delegates dnsZone to, and its address. */
+  dnsNs?: string;
+  dnsNsIp?: string;
   /** Write-only: never sent to the browser, only posted when changed. */
   dnsToken?: string;
   /** True when master already holds a DNS token. */
   dnsReady?: boolean;
   /** Cover the registrable root domain plus its wildcard in every order. */
   wildcard?: boolean;
+};
+
+/** Master's built-in authoritative DNS, as the panel shows it. */
+export type NginxDNSStatus = {
+  zone?: string;
+  listen?: string;
+  ns?: string;
+  nsIp?: string;
+  running: boolean;
+  error?: string;
+  records: { name: string; value: string; expires: string }[];
 };
 
 export type NginxStatus = {
@@ -451,4 +469,6 @@ export type NginxView = {
   certs: NginxCert[];
   acme: NginxAcmePolicy;
   certGroups: NginxCertGroup[];
+  /** Present when the policy points DNS-01 at master's built-in DNS. */
+  dns?: NginxDNSStatus;
 };

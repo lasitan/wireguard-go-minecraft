@@ -735,6 +735,28 @@
   text-align: left;
   cursor: pointer;
 }
+/* 委派记录一行：只展示要填的 CNAME，等宽便于对照复制 */
+.nginx-cert-cname {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--muted);
+  word-break: break-all;
+  user-select: text;
+}
+/* 内置 DNS 的运行状态一行：徽标 + 实际监听地址 + NS + 记录数 */
+.nginx-dns-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.03);
+  font-size: 11px;
+}
 .nginx-cert-group-site:hover {
   color: var(--accent-deep);
 }

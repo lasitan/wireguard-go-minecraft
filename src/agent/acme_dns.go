@@ -23,11 +23,11 @@ import (
 //
 //	_acme-challenge.example.com CNAME example.com.<delegation zone>
 //
-// so every TXT lives in the one delegation zone and only that zone needs an API
-// token. Nothing has to expose :80 for validation.
+// so every TXT lives in the one delegation zone and only that zone needs write
+// access. Nothing has to expose :80 for validation.
 //
-// Records are written to Cloudflare; both endpoints are variables so tests can
-// point them at a local server.
+// That zone is either edited over the Cloudflare API or served by Master itself,
+// in which case the TXT is published through Master's API.
 var (
 	cfAPIBase = "https://api.cloudflare.com/client/v4"
 	cfHTTP    = &http.Client{Timeout: 30 * time.Second}
@@ -374,13 +374,16 @@ func (a *acmeIssuer) publishDNS(ctx context.Context, client *acme.Client, chal *
 	if zone == "" {
 		return nil, errors.New("acme: dns challenge has no delegation zone")
 	}
-	token := strings.TrimSpace(a.policy.DNSToken)
-	if token == "" {
-		return nil, errors.New("acme: dns challenge has no api token")
-	}
 	value, err := client.DNS01ChallengeRecord(chal.Token)
 	if err != nil {
 		return nil, fmt.Errorf("acme dns record: %w", err)
+	}
+	if a.policy.MasterDNS() {
+		return a.publishMasterDNS(ctx, identifier, value)
+	}
+	token := strings.TrimSpace(a.policy.DNSToken)
+	if token == "" {
+		return nil, errors.New("acme: dns challenge has no api token")
 	}
 	cf := newCFClient(token)
 	target, delegated, err := challengeSlot(ctx, identifier, zone)
@@ -398,4 +401,74 @@ func (a *acmeIssuer) publishDNS(ctx context.Context, client *acme.Client, chal *
 	}
 	d := baseDomain(identifier)
 	return nil, fmt.Errorf("_acme-challenge.%s 缺少 CNAME %s.%s，该 token 也改不了 %s 的 zone", d, d, strings.TrimSuffix(zone, "."), d)
+}
+
+// publishMasterDNS writes the challenge into Master's own zone. The site must
+// already delegate _acme-challenge.<domain> into that zone, because the CA only
+// follows that CNAME; the record itself is then one name inside the zone.
+func (a *acmeIssuer) publishMasterDNS(ctx context.Context, identifier, value string) (func(), error) {
+	zone := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(a.policy.DNSZone)), ".")
+	target, delegated, err := challengeSlot(ctx, identifier, zone)
+	if err != nil {
+		return nil, err
+	}
+	d := baseDomain(identifier)
+	if !delegated {
+		return nil, fmt.Errorf("_acme-challenge.%s 缺少 CNAME %s", d, a.policy.DelegationName(d))
+	}
+	if err := a.masterTXT(ctx, http.MethodPost, target, value); err != nil {
+		return nil, fmt.Errorf("dns publish %s: %w", target, err)
+	}
+	cleanup := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := a.masterTXT(ctx, http.MethodDelete, target, value); err != nil {
+			fmt.Fprintf(os.Stderr, "lasitan-cluster: acme dns cleanup %s: %v\n", target, err)
+		}
+	}
+	if err := waitTXT(ctx, target, value); err != nil {
+		cleanup()
+		return nil, err
+	}
+	return cleanup, nil
+}
+
+// masterTXT publishes or removes one challenge record on Master's built-in DNS.
+// The card authenticates with the same node token it polls its config with.
+func (a *acmeIssuer) masterTXT(ctx context.Context, method, name, value string) error {
+	base := strings.TrimRight(strings.TrimSpace(a.masterURL), "/")
+	if base == "" || a.masterKey == "" {
+		return errors.New("acme: 内置 DNS 需要先连上 Master")
+	}
+	endpoint := base + "/api/acme/dns/txt"
+	var body io.Reader
+	if method == http.MethodDelete {
+		q := url.Values{"name": {name}, "value": {value}}
+		endpoint += "?" + q.Encode()
+	} else {
+		raw, err := json.Marshal(map[string]string{"name": name, "value": value})
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+a.masterKey)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("master http %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	return nil
 }

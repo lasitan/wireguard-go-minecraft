@@ -51,7 +51,31 @@ nginx 不是全局配置，而是**每张卡片各一份**：
 为什么签发在卡片而不是 Master：证书私钥只在终止 TLS 的那张卡片上，Master 只保存策略与结果。验证方式有两种：
 
 - **HTTP-01**（`challenge: http`）：校验请求打在真正提供该域名服务的卡片 :80 上，只能校验具体主机名。
-- **DNS-01 + DCV 委派**（`challenge: dns`，面板默认）：站点侧通常只放一条 CNAME，`_acme-challenge.example.com → example.com.<委派区>`，所有校验 TXT 都写进同一个委派区（Cloudflare），由卡片调 Cloudflare API 下发；token 本身就能编辑该域名的 zone 时，连这条 CNAME 也不需要，直接写标准 DNS-01 记录。站点不必开 80，适合 80 被占或整站只跑 443 的机器。
+- **DNS-01 + DCV 委派**（`challenge: dns`，面板默认）：站点侧通常只放一条 CNAME，`_acme-challenge.example.com → example.com.<委派区>`，所有校验 TXT 都写进同一个委派区；token 本身就能编辑该域名的 zone 时，连这条 CNAME 也不需要，直接写标准 DNS-01 记录。站点不必开 80，适合 80 被占或整站只跑 443 的机器。
+
+**委派区由谁应答**由 `dnsProvider` 决定，两条路都能用，面板上一个下拉切换：
+
+- `cloudflare`（缺省）：卡片调 Cloudflare API 把 TXT 写进委派区，需要一个只对该委派区有 `Zone.DNS` 编辑权限的 token。
+- `master`：委派区由 **Master 自带的权威 DNS** 应答，TXT 由卡片调 Master 的 `/api/acme/dns/txt` 写入，**不需要任何第三方账号或 token**。要做的只有两步：把委派区在上级域委派给面板上那台 NS（`dnsNs` / `dnsNsIp`），并放行 Master 的 UDP/TCP 53。
+
+**一个委派区服务任意多个域名**：委派区是一个 zone，每张证书只占 zone 里的**一条名字**。根域名 `a.example.com` 的名是 `a.example.com.<委派区>`，另一张 `b.example.com` 的名是 `b.example.com.<委派区>`，二者互不相干，所以不需要为每个域名单独建子域，也不需要单独建 zone。唯一会撞名的情况是「根域名 + 泛域名」：两者共用 `_acme-challenge.<根域名>` 这一个校验名、值却不同，所以 Master 的 zone 支持**同名多条 TXT 并存**，按值删除，不会互相覆盖。
+
+```mermaid
+flowchart LR
+  A[站点勾选 自动申请并续期] --> B[RenderNginx 生成 AcmeDomains]
+  B --> C[卡片 reconcile 前 ensureCerts]
+  C -->|即将到期或缺失| D{验证方式}
+  D -->|HTTP-01| E[写 webroot 或临时 :80 监听]
+  D -->|DNS-01 委派| F[查 _acme-challenge 的 CNAME]
+  F -->|provider=cloudflare| G[调 Cloudflare 写委派区]
+  F -->|provider=master| H[POST /api/acme/dns/txt]
+  G --> I[公网解析可见后应答]
+  H --> I
+  E --> J[写 certs/acme/<primary>.crt|.key]
+  I --> J
+  J --> K[NginxStatus.certs 上报]
+  K --> L[Master upsert 证书库 source=acme]
+```
 
 **一张证书一个根域名**：`wildcard: true` 时，同一根域名下的所有站点共用一张证书，名字集合是「根域名 + `*.根域名` + 各站点名」，文件按根域名命名（`certs/acme/example.com.crt`）。所以 `www.example.com` 与 `api.example.com` 只签一次，`a.b.example.com` 也在里面。根域名由 `core.CertApex` 取可注册后缀的最后两段（`com.cn`、`co.uk` 这类两段公共后缀单独列了表）。`wildcard: false` 时退回按站点 `server_name` 逐站点签发。泛域名只能走 DNS-01，`http` 策略下打开泛域名会被 `NormalizeNginxAcme` 拒绝。
 
@@ -63,20 +87,25 @@ flowchart LR
   B --> C[卡片 reconcile 前 ensureCerts]
   C -->|即将到期或缺失| D{验证方式}
   D -->|HTTP-01| E[写 webroot 或临时 :80 监听]
-  D -->|DNS-01| F[有委派 CNAME 写委派区 无则写域名自己的 zone]
-  F --> G[公网解析可见后应答]
-  E --> H[写 certs/acme/<primary>.crt|.key]
-  G --> H
-  H --> I[NginxStatus.certs 上报]
-  I --> J[Master upsert 证书库 source=acme]
+  D -->|DNS-01 委派| F[查 _acme-challenge 的 CNAME]
+  F -->|provider=cloudflare| G[调 Cloudflare 写委派区]
+  F -->|provider=master| H[POST /api/acme/dns/txt]
+  G --> I[公网解析可见后应答]
+  H --> I
+  E --> J[写 certs/acme/<primary>.crt|.key]
+  I --> J
+  J --> K[NginxStatus.certs 上报]
+  K --> L[Master upsert 证书库 source=acme]
 ```
 
 关键点：
 
 - **路径约定**：`core.AcmeCertBase(domain)` = `/etc/lasitan/nginx/certs/acme/<domain>`，`domain` 是证书组的根域名（`wildcard:false` 时是站点首个名字）；Master 渲染配置时也按同一函数取路径，两边不会漂移。
 - **webroot 只属于 HTTP-01**：`/etc/lasitan/nginx/acme`。HTTP-01 时主配置加一个 `listen 80 default_server` 的兜底 server，每个站点块插入 `location ^~ /.well-known/acme-challenge/`；**DNS-01 时这两处都不渲染**，卡片不再为校验开 80。首次签发时 nginx 可能还没起来，`serveChallenge()` 会额外尝试临时占用 `:80`。
-- **DCV 委派约定**：站点先放一条 CNAME，`_acme-challenge.example.com → example.com.<委派区>`，TXT 就落在 `<域名>.<委派区>`（如 `a.example.com.acme.example.net`）。卡片先查这条 CNAME：指向委派区内就按真实目标写；指到委派区以外则直接报错，不往错区里写。写完用 `1.1.1.1` 轮询到 TXT 可见才应答校验，校验完成后按记录 id 删除。
-- **没有 CNAME 时不写约定名**：CA 在 `_acme-challenge.<域名>` 上找不到记录就回 NXDOMAIN，写 `<域名>.<委派区>` 这类只有我们自己知道的名字等于写了个没人读的记录，两分钟后必然超时。所以缺 CNAME 时先看这个 token 能不能编辑该域名自己的 zone：能就按标准 DNS-01 直接写 `_acme-challenge.<域名>`，一条 CNAME 都不用建；不能就当场报错并给出需要的记录，如 `_acme-challenge.fuhwa.lasitan.com 缺少 CNAME fuhwa.lasitan.com.acme.kongchengli.cn`。中间任何一级子域自己带 NS 委派时也算「写不进去」，父 zone 里的记录会被遮蔽。
+- **DCV 委派约定**：站点先放一条 CNAME，`_acme-challenge.example.com → example.com.<委派区>`，TXT 就落在 `<域名>.<委派区>`（如 `a.example.com.acme.example.net`）。卡片先查这条 CNAME：指向委派区内就按真实目标写；指到委派区以外则直接报错，不往错区里写。写完用 `1.1.1.1` 轮询到 TXT 可见才应答校验，校验完成后按记录 id 删掉（`master` 模式按 `name+value` 删，同名另一条不受影响）。
+- **内置 DNS 是权威应答**（`dnsProvider: master`）：`src/master/dnssrv` 在 Master 上按 `dnsListen` 同时开 UDP 与 TCP，内存保存 `zone → 名字 → 值`，并落盘到 `<dataDir>/acme-dns.json`，所以 Master 重启不会丢掉正在校验的记录。回答范围：zone 的 SOA/NS 与 NS 名字的 glue A、以及已发布的 TXT；zone 内的其它名字回 NXDOMAIN，zone 以外回 REFUSED（不会替别人的域应答）。记录 1 小时自动过期，防止某个卡片发完就死把名字永久占住。监听失败（如 53 已被占）只把原因写进状态，不影响 Master 其它功能。
+- **面板只显示委派需要的两条记录**：NS 名称与 NS 地址。上级域把委派区委派给这个 NS 之后，所有站点的校验都走这台 Master，不需要为每个域名再配一条 NS。
+- **没有 CNAME 时不写约定名**：CA 在 `_acme-challenge.<域名>` 上找不到记录就回 NXDOMAIN，写 `<域名>.<委派区>` 这类只有我们自己知道的名字等于写了个没人读的记录，两分钟后必然超时。所以缺 CNAME 时先看这个 token 能不能编辑该域名自己的 zone：能就按标准 DNS-01 直接写 `_acme-challenge.<域名>`，一条 CNAME 都不用建；不能就当场报错并给出需要的记录，如 `_acme-challenge.fuhwa.lasitan.com 缺少 CNAME fuhwa.lasitan.com.acme.kongchengli.cn`。中间任何一级子域自己带 NS 委派时也算「写不进去」，父 zone 里的记录会被遮蔽。`master` 模式下没有「写进域名自己的 zone」这条退路，缺 CNAME 直接报错。
 - **委派区不必自己是 zone**：Cloudflare 的 token 只能在它可见的 zone 里写记录，所以委派区填的是某个 zone 的子域时（例如填 `acme.kongchengli.cn`、token 管的是 `kongchengli.cn`），卡片会逐级向上找到这个 token 能编辑的那个 zone，记录仍写到完整名字 `…acme.kongchengli.cn`。若该子域本身已是独立 zone（有自己的 NS）而 token 看不到它，父 zone 里写的记录会被遮蔽，卡片直接报「需给 token 加上该 zone 的 DNS 编辑权限」，不等两分钟后超时。一个 zone 都看不到时，报错会列出该 token 实际可编辑的 zone 名，便于区分权限问题与拼写错误。
 - **令牌是密文**：Cloudflare API Token（只需该委派区的 `Zone.DNS` 编辑权限）存在 Master 的 `meta` 里，随策略下发给卡片；`GET /api/nginx` 只回 `dnsReady`，永远不回 token。面板留空保存表示沿用已存 token，不会被清掉。
 - **续期窗口**：`renewBeforeDays`（默认 30，上限 90，卡片侧同样按 89 天硬上限收敛）。每次 reconcile 都会检查到期时间，进入窗口就重新签发；续期成功会强制 reload。DNS-01 的订单预算放宽到 6 分钟，等传播用。
@@ -92,14 +121,17 @@ flowchart LR
   "renewBeforeDays": 30,
   "challenge": "dns",
   "dnsZone": "acme.example.net",
-  "dnsToken": "<cloudflare api token>",
+  "dnsProvider": "master",
+  "dnsListen": ":53",
+  "dnsNs": "ns1.control.example.net",
+  "dnsNsIp": "203.0.113.20",
   "wildcard": true
 }
 ```
 
-  `challenge` 留空或 `http` 走 HTTP-01，`dns` 走上面的委派流程；`wildcard` 只允许配 `dns`。面板保存在 `meta` 表之前不经过这里（种子直接读取文件），所以 `master.json` 里若已 `enabled: true` 就按文件写的方式走，未启用时面板默认 `dns` + `wildcard`。
+  `challenge` 留空或 `http` 走 HTTP-01，`dns` 走上面的委派流程；`wildcard` 只允许配 `dns`。`dnsProvider` 留空即 `cloudflare`（此时用 `dnsToken`），填 `master` 则改用 `dnsListen` / `dnsNs` / `dnsNsIp` 并清空 token。面板保存在 `meta` 表之前不经过这里（种子直接读取文件），所以 `master.json` 里若已 `enabled: true` 就按文件写的方式走，未启用时面板默认 `dns` + `wildcard`。
 
-  面板保存过的策略写在 Master 的 `meta` 表（键 `nginx_acme`），重启后仍然生效，`master.json` 只作为**首次启动的种子**（`store.SeedAcmePolicy`），不会再覆盖面板里的值。写入走 `PUT /api/nginx/acme`，落库前由 `core.NormalizeNginxAcme` 收口：邮箱必须像地址，目录地址必须是 http/https 且带主机，续期天数 1–90、留空按 30；DNS-01 时委派区必须是两段以上的合法域名，启用状态下必须有 token（留空则沿用已存的）。校验失败直接 400，不会把半截策略推给卡片。
+  面板保存过的策略写在 Master 的 `meta` 表（键 `nginx_acme`），重启后仍然生效，`master.json` 只作为**首次启动的种子**（`store.SeedAcmePolicy`），不会再覆盖面板里的值。写入走 `PUT /api/nginx/acme`，落库前由 `core.NormalizeNginxAcme` 收口：邮箱必须像地址，目录地址必须是 http/https 且带主机，续期天数 1–90、留空按 30；DNS-01 时委派区必须是两段以上的合法域名；`cloudflare` 状态下启用时必须已有 token（留空则沿用已存的），`master` 模式下必须有合法的 NS 名称（走 `ValidateDNSZone`）与 IP 形式的 NS 地址，监听地址必须是 `host:port` 且端口 1–65535（留空按 `:53`）。校验失败直接 400，不会把半截策略推给卡片。保存成功后 Master 立刻按新策略重启或停掉内置 DNS，再 `pushAll()`。
 
 `directoryUrl` 可指向测试 CA（如 Pebble / staging），留空走 Let's Encrypt 生产环境。
 
@@ -204,9 +236,12 @@ Agent 侧（`agent/nginx.go` + `agent/acme.go`）：
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/nginx` | `{nodes:[{id,name,cluster,address,listenPort,online,disabled,mother,nginx,status}], certs:[...], acme:{enabled,email,directoryUrl,renewBeforeDays,challenge,dnsZone,dnsReady,wildcard}, certGroups:[{base,domains,sites:[{nodeId,nodeName,siteId,name,tls,auto}]}]}`；`dnsToken` 永不回传。`certGroups` 是证书页的行：一个根域名一行，`sites` 标出哪些站点还没开 TLS 或自动证书 |
+| GET | `/api/nginx` | `{nodes:[{id,name,cluster,address,listenPort,online,disabled,mother,nginx,status}], certs:[...], acme:{enabled,email,directoryUrl,renewBeforeDays,challenge,dnsZone,dnsProvider,dnsListen,dnsNs,dnsNsIp,dnsReady,wildcard}, dns:{zone,listen,ns,nsIp,running,error,records:[{name,value,expires}]}, certGroups:[{base,domains,sites:[{nodeId,nodeName,siteId,name,tls,auto}]}]}`；`dnsToken` 永不回传，`dns` 只在策略指向 Master 内置 DNS 时出现。`certGroups` 是证书页的行：一个根域名一行，`sites` 标出哪些站点还没开 TLS 或自动证书 |
 | PUT | `/api/nginx/node?id=` | 写入该卡片配置并 `pushAll()`；`{enabled:false}` = 停止并清理 |
-| PUT | `/api/nginx/acme` | 写入全局 ACME 策略，`NormalizeNginxAcme` 校验后落库并 `pushAll()`，返回整份视图；`dnsToken` 留空表示沿用已存的 |
+| PUT | `/api/nginx/acme` | 写入全局 ACME 策略，`NormalizeNginxAcme` 校验后落库、按新策略启停内置 DNS 并 `pushAll()`，返回整份视图；`dnsToken` 留空表示沿用已存的 |
+| GET | `/api/acme/dns` | Master 内置 DNS 的状态（同上 `dns` 字段）；只给管理员 |
+| POST | `/api/acme/dns/txt` | 卡片发布一条校验记录，body `{name,value}`；鉴权用卡片自己的节点 token（Bearer），名字必须落在委派区内 |
+| DELETE | `/api/acme/dns/txt?name=&value=` | 卡片删除自己发布的那一条，只删同名的这一个值 |
 | DELETE | `/api/nginx/node?id=` | 清空站点并停用（等价于写入 `{enabled:false}`） |
 | GET | `/api/nginx/certs?id=` | 下载 zip：`fullchain.pem` + `privkey.pem` + `README.txt` |
 | DELETE | `/api/nginx/certs?id=` | 仍被任何站点引用时拒绝删除 |
@@ -225,4 +260,6 @@ Agent 侧（`agent/nginx.go` + `agent/acme.go`）：
 - 接管时系统 nginx 服务会被停掉，但**不会被 disable**：重启后它可能又自启并抢端口，所以每次协调都会再确认一次它没在跑。想彻底避免就把该服务 `systemctl disable nginx`。
 - `Merge` 编辑（`PUT /api/mesh`）不会丢 nginx：`PreserveServerFields` 在字段缺失时保留原值。
 - 自动证书要求域名能被签发：HTTP-01 需要域名解析到该卡片且 `:80` 可达；泛域名、以及 `http` 策略下的通配 `server_name` 只能用 DNS-01。IP 与不含点的名字不会进证书页，CA 也不会为其签发。
+- `dnsProvider: master` 时**现场还要两件事**：上级域把委派区 NS 指向 `dnsNs`/`dnsNsIp`，以及 Master 的 UDP/TCP 53 对公网可达。面板只能显示这两个值，不能替注册商改记录；53 被占时状态里会给出失败原因。
+- 内置 DNS 是极小实现：只答 SOA/NS/glue A 与 TXT，不转发、不做递归、不支持 DNSSEC 与动态更新；它只服务 ACME 委派区，不是通用递归解析器。
 - 证书页按根域名分组：同一根域名下的站点共用一张证书。若两个站点把不同根域名的名字写在同一个 `server_name` 里，多出来的名字会作为 SAN 追加到主站点的证书上，数量上限沿用每站点 20 个名字。

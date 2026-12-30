@@ -37,10 +37,14 @@ type nginxManager struct {
 	// because nginx refused it (unknown directive on an old build, unusable
 	// upstream, bad regex). The rest of the config stays live.
 	siteError string
+	// masterURL / masterKey let ACME publish its validation TXT to Master when
+	// the delegation zone is served by Master's built-in DNS.
+	masterURL string
+	masterKey string
 }
 
-func newNginxManager() *nginxManager {
-	return &nginxManager{}
+func newNginxManager(masterURL, masterKey string) *nginxManager {
+	return &nginxManager{masterURL: masterURL, masterKey: masterKey}
 }
 
 // snapshot returns the last known status.
@@ -129,7 +133,7 @@ func (m *nginxManager) reconcile(d *core.DesiredNginx) error {
 	var certs []core.NginxCertReport
 	certChanged := false
 	if len(d.AcmeDomains) > 0 {
-		certs, certChanged = newAcmeIssuer(d.Acme).ensure(d.AcmeDomains, d.Acme != nil && d.Acme.Enabled)
+		certs, certChanged = newAcmeIssuer(d.Acme, m.masterURL, m.masterKey).ensure(d.AcmeDomains, d.Acme != nil && d.Acme.Enabled)
 	}
 	if !installed {
 		if err := installNginx(); err != nil {

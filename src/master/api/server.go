@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/keepalive"
 
+	"golang.zx2c4.com/wireguard/src/master/dnssrv"
 	"golang.zx2c4.com/wireguard/src/master/geoip"
 	"golang.zx2c4.com/wireguard/src/master/hub"
 	"golang.zx2c4.com/wireguard/src/master/pathsel"
@@ -51,6 +52,9 @@ type Server struct {
 	relay      *relay.Service
 	ui         *uiHub
 	grpc       *grpc.Server
+	// dns is Master's own authoritative DNS for the ACME delegation zone. nil
+	// when the data directory could not be prepared.
+	dns *dnssrv.Server
 
 	httpGeoAt sync.Map // nodeID -> time.Time of last legacy-agent IP observation
 }
@@ -109,6 +113,10 @@ func NewServer(cfg config.MasterConfig) (*Server, error) {
 	s.ui = newUIHub(s)
 	s.upgrades = newUpgradeTracker(s)
 	s.upgrades.changed = s.ui.upgradeChanged
+	// The ACME delegation zone can be served by this process. Records survive a
+	// restart in the data directory, so a validation in flight is not lost.
+	s.dns = dnssrv.New(filepath.Join(cfg.DataDir, "acme-dns.json"))
+	s.configureDNS(st.AcmePolicy())
 	// The agent control channel is also served over gRPC on the very same
 	// listener (h2c / ALPN), so no extra port or firewall rule is needed.
 	s.grpc = grpclink.NewServer(agentHub.GRPCHandler(),
@@ -163,6 +171,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/nginx/certs", s.handleNginxCerts)
 	mux.HandleFunc("/api/nginx/sudo", s.handleNginxSudo)
 	mux.HandleFunc("/api/nginx/acme", s.handleNginxAcme)
+	mux.HandleFunc("/api/acme/dns", s.handleAcmeDNS)
+	mux.HandleFunc("/api/acme/dns/txt", s.handleAcmeTXT)
 	mux.HandleFunc("/api/version", s.handleVersion)
 	mux.HandleFunc("/api/version/upgrade", s.handleUpgrade)
 	mux.HandleFunc("/api/install/agent", s.handleAgentInstallCommands)

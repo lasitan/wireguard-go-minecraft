@@ -117,6 +117,65 @@ func TestMaskedAcmeHidesToken(t *testing.T) {
 	}
 }
 
+// A zone served by Master needs no API token at all: what the parent zone needs
+// is the nameserver name and its address.
+func TestNormalizeNginxAcmeMasterDNS(t *testing.T) {
+	got, err := NormalizeNginxAcme(NginxAcme{
+		Enabled:     true,
+		Challenge:   "dns",
+		DNSProvider: " Master ",
+		DNSZone:     "ACME.Example.NET.",
+		DNSNS:       " NS1.Example.NET. ",
+		DNSNSIP:     " 203.0.113.7 ",
+		DNSToken:    "leftover-token",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !got.MasterDNS() || got.DNSProvider != "master" {
+		t.Fatalf("provider not normalised: %+v", got)
+	}
+	if got.DNSListen != ":53" {
+		t.Fatalf("listen default = %q", got.DNSListen)
+	}
+	if got.DNSNS != "ns1.example.net" || got.DNSNSIP != "203.0.113.7" {
+		t.Fatalf("delegation not normalised: %+v", got)
+	}
+	if got.DNSToken != "" {
+		t.Fatalf("master mode must drop the api token, got %q", got.DNSToken)
+	}
+	if got.DelegationName("*.FuHwa.Lasitan.COM.") != "fuhwa.lasitan.com.acme.example.net" {
+		t.Fatalf("delegation name = %q", got.DelegationName("fuhwa.lasitan.com"))
+	}
+
+	// The default provider stays cloudflare so existing installs are untouched.
+	plain, err := NormalizeNginxAcme(NginxAcme{Enabled: true, Challenge: "dns", DNSZone: "acme.example.net", DNSToken: "t"})
+	if err != nil || plain.MasterDNS() || plain.DNSProvider != "cloudflare" {
+		t.Fatalf("default provider: %+v %v", plain, err)
+	}
+}
+
+func TestNormalizeNginxAcmeMasterDNSRejects(t *testing.T) {
+	cases := []struct {
+		name string
+		in   NginxAcme
+	}{
+		{"unknown provider", NginxAcme{Enabled: true, Challenge: "dns", DNSProvider: "route53", DNSZone: "acme.example.net"}},
+		{"master without ns name", NginxAcme{Enabled: true, Challenge: "dns", DNSProvider: "master", DNSZone: "acme.example.net", DNSNSIP: "203.0.113.7"}},
+		{"master without ns ip", NginxAcme{Enabled: true, Challenge: "dns", DNSProvider: "master", DNSZone: "acme.example.net", DNSNS: "ns1.example.net"}},
+		{"master with bad ns ip", NginxAcme{Enabled: true, Challenge: "dns", DNSProvider: "master", DNSZone: "acme.example.net", DNSNS: "ns1.example.net", DNSNSIP: "not-an-ip"}},
+		{"master with listen without port", NginxAcme{Enabled: true, Challenge: "dns", DNSProvider: "master", DNSZone: "acme.example.net", DNSNS: "ns1.example.net", DNSNSIP: "203.0.113.7", DNSListen: "53"}},
+		{"master with zero port", NginxAcme{Enabled: true, Challenge: "dns", DNSProvider: "master", DNSZone: "acme.example.net", DNSNS: "ns1.example.net", DNSNSIP: "203.0.113.7", DNSListen: ":0"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := NormalizeNginxAcme(c.in); err == nil {
+				t.Fatalf("expected error for %+v", c.in)
+			}
+		})
+	}
+}
+
 // DNS-01 needs no :80 catch-all and no webroot locations, so a card on a
 // delegated zone stops opening a port it never uses.
 func TestRenderAcmeDNSSkipsHTTPChallenge(t *testing.T) {

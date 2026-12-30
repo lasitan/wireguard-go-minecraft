@@ -7,7 +7,7 @@ import (
 )
 
 func TestResolveRelayEndpoint(t *testing.T) {
-	a := NewApplier(nil, nil, "", nil, nil, "https://mc.example.com:8443")
+	a := NewApplier(nil, nil, "", nil, nil, "https://mc.example.com:8443", "")
 	d := &core.DesiredConfig{Peers: []core.DesiredPeer{
 		{PublicKey: "A", Endpoint: "1.1.1.1:25590"},
 		{PublicKey: "R", Endpoint: (&core.Relay{Port: 25599}).Endpoint()},
@@ -19,7 +19,7 @@ func TestResolveRelayEndpoint(t *testing.T) {
 	if d.Peers[1].Endpoint != "@master:25599" {
 		t.Fatal("input must not be mutated")
 	}
-	v6 := NewApplier(nil, nil, "", nil, nil, "http://[2001:db8::1]:8443").ResolveRelay(d)
+	v6 := NewApplier(nil, nil, "", nil, nil, "http://[2001:db8::1]:8443", "").ResolveRelay(d)
 	if v6.Peers[1].Endpoint != "[2001:db8::1]:25599" {
 		t.Fatalf("v6: %s", v6.Peers[1].Endpoint)
 	}

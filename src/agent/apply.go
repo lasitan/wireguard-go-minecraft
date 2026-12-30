@@ -41,12 +41,12 @@ type applier struct {
 	nginx *nginxManager // managed reverse proxy on mother cards
 }
 
-func newApplier(dev *device.Device, logger *device.Logger, iface string, fwdPtr **portfwd.PortForwardManager, fwdMu *sync.Mutex, masterURL string) *applier {
+func newApplier(dev *device.Device, logger *device.Logger, iface string, fwdPtr **portfwd.PortForwardManager, fwdMu *sync.Mutex, masterURL, masterKey string) *applier {
 	host := ""
 	if u, err := url.Parse(masterURL); err == nil {
 		host = u.Hostname()
 	}
-	return &applier{dev: dev, logger: logger, iface: iface, fwdPtr: fwdPtr, fwdMu: fwdMu, appliedRev: -1, newestRev: -1, pollEvery: 10 * time.Second, masterHost: host, nginx: newNginxManager()}
+	return &applier{dev: dev, logger: logger, iface: iface, fwdPtr: fwdPtr, fwdMu: fwdMu, appliedRev: -1, newestRev: -1, pollEvery: 10 * time.Second, masterHost: host, nginx: newNginxManager(masterURL, masterKey)}
 }
 
 // resetSession forgets the stale-revision floor. Called per Master session so a

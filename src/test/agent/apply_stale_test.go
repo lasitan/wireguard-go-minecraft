@@ -8,7 +8,7 @@ import (
 )
 
 func TestApplyIgnoresStaleRevision(t *testing.T) {
-	a := NewApplier(nil, nil, "lc0", nil, nil, "")
+	a := NewApplier(nil, nil, "lc0", nil, nil, "", "")
 	a.SetNewestRevForTest(10)
 	// A nil device would panic if the stale config were actually applied.
 	if err := a.Apply(&core.DesiredConfig{Revision: 9, Interface: core.DesiredIface{Address: "10.10.0.2/24"}}); err != nil {
@@ -20,7 +20,7 @@ func TestApplyIgnoresStaleRevision(t *testing.T) {
 }
 
 func TestApplyAcceptsAnyRevisionAfterSessionReset(t *testing.T) {
-	a := NewApplier(nil, nil, "lc0", nil, nil, "")
+	a := NewApplier(nil, nil, "lc0", nil, nil, "", "")
 	a.SetNewestRevForTest(10)
 	a.ResetSession()
 	reached := func() (ok bool) {

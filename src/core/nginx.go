@@ -107,6 +107,16 @@ type NginxAcme struct {
 	// DNSZone is the DCV delegation zone. Every domain publishes its TXT at
 	// <domain>.<DNSZone>; the customer zone only carries one CNAME.
 	DNSZone string `json:"dnsZone,omitempty"`
+	// DNSProvider says who serves DNSZone: "cloudflare" (default) edits it over
+	// the Cloudflare API with DNSToken, "master" means Master itself answers for
+	// the zone and the cards write the TXT through Master.
+	DNSProvider string `json:"dnsProvider,omitempty"`
+	// DNSListen is where Master's built-in DNS answers, default ":53".
+	DNSListen string `json:"dnsListen,omitempty"`
+	// DNSNS / DNSNSIP are the nameserver and glue address the parent zone must
+	// delegate DNSZone to, e.g. ns1.kongchengli.cn at the Master public address.
+	DNSNS   string `json:"dnsNs,omitempty"`
+	DNSNSIP string `json:"dnsNsIp,omitempty"`
 	// DNSToken is the Cloudflare API token allowed to edit DNSZone. It is a
 	// secret: the UI only ever sees DNSReady, never the token itself.
 	DNSToken string `json:"dnsToken,omitempty"`
@@ -122,6 +132,25 @@ type NginxAcme struct {
 // zone instead of HTTP-01.
 func (p NginxAcme) UsesDNS() bool {
 	return strings.EqualFold(strings.TrimSpace(p.Challenge), "dns")
+}
+
+// MasterDNS reports whether the delegation zone is served by Master itself
+// instead of a third-party API.
+func (p NginxAcme) MasterDNS() bool {
+	return p.UsesDNS() && strings.EqualFold(strings.TrimSpace(p.DNSProvider), "master")
+}
+
+// DelegationName is the record a site's _acme-challenge CNAME must point at.
+// One zone holds one name per domain, so a thousand sites need one zone and one
+// CNAME each, not one subdomain each.
+func (p NginxAcme) DelegationName(domain string) string {
+	zone := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(p.DNSZone)), ".")
+	d := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
+	d = strings.TrimPrefix(d, "*.")
+	if d == "" || zone == "" {
+		return ""
+	}
+	return d + "." + zone
 }
 
 // Masked drops the DNS token before the policy leaves for the browser.
@@ -305,9 +334,14 @@ func NormalizeNginxAcme(p NginxAcme) (NginxAcme, error) {
 		RenewBeforeDays: p.RenewBeforeDays,
 		DNSZone:         strings.TrimPrefix(strings.TrimSpace(p.DNSZone), "."),
 		DNSToken:        strings.TrimSpace(p.DNSToken),
+		DNSListen:       strings.TrimSpace(p.DNSListen),
+		DNSNS:           strings.TrimPrefix(strings.TrimSpace(p.DNSNS), "."),
+		DNSNSIP:         strings.TrimSpace(p.DNSNSIP),
 		Wildcard:        p.Wildcard,
 	}
 	out.DNSZone = strings.TrimSuffix(strings.ToLower(out.DNSZone), ".")
+	out.DNSNS = strings.TrimSuffix(strings.ToLower(out.DNSNS), ".")
+	out.DNSProvider = strings.ToLower(strings.TrimSpace(p.DNSProvider))
 	switch strings.ToLower(strings.TrimSpace(p.Challenge)) {
 	case "", "http":
 		out.Challenge = "http"
@@ -346,7 +380,24 @@ func NormalizeNginxAcme(p NginxAcme) (NginxAcme, error) {
 		} else if out.Enabled {
 			return out, fmt.Errorf("dns challenge needs a delegation zone")
 		}
-		if out.DNSToken != "" {
+		switch out.DNSProvider {
+		case "":
+			out.DNSProvider = "cloudflare"
+		case "cloudflare":
+		case "master":
+			// Master serves the zone itself, so there is no third-party token;
+			// what the parent zone needs instead is a delegation to this host.
+			if err := normalizeMasterDNS(&out); err != nil {
+				return out, err
+			}
+		default:
+			return out, fmt.Errorf("dns provider %q is neither cloudflare nor master", p.DNSProvider)
+		}
+		if out.DNSProvider == "master" {
+			// A token belongs to the Cloudflare path; never keep one around for a
+			// zone nobody edits over the API.
+			out.DNSToken = ""
+		} else if out.DNSToken != "" {
 			if len(out.DNSToken) > 200 || strings.ContainsAny(out.DNSToken, " \t\r\n") {
 				return out, fmt.Errorf("dns token is not usable")
 			}
@@ -361,6 +412,38 @@ func NormalizeNginxAcme(p NginxAcme) (NginxAcme, error) {
 		return out, fmt.Errorf("renew before days must be between 1 and 90")
 	}
 	return out, nil
+}
+
+// normalizeMasterDNS fills the defaults for Master's built-in authoritative DNS
+// and rejects values the server could not use. Only the two delegation records
+// matter to the operator: where this host answers, and the name/address the
+// parent zone delegates the delegation zone to.
+func normalizeMasterDNS(p *NginxAcme) error {
+	if p.DNSListen == "" {
+		p.DNSListen = ":53"
+	}
+	_, port, err := net.SplitHostPort(p.DNSListen)
+	if err != nil {
+		return fmt.Errorf("dns listen address must look like :53")
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("dns listen port is not a usable port")
+	}
+	if p.DNSNS != "" {
+		if err := ValidateDNSZone(p.DNSNS); err != nil {
+			return fmt.Errorf("nameserver name is not usable: %w", err)
+		}
+	} else if p.Enabled {
+		return fmt.Errorf("built-in dns needs a nameserver name")
+	}
+	if p.DNSNSIP != "" {
+		if net.ParseIP(p.DNSNSIP) == nil {
+			return fmt.Errorf("nameserver address is not an ip")
+		}
+	} else if p.Enabled {
+		return fmt.Errorf("built-in dns needs a nameserver address")
+	}
+	return nil
 }
 
 // ValidateDNSZone accepts a plain delegation zone: lowercase labels of letters,
