@@ -9,33 +9,71 @@ import (
 	"testing"
 )
 
-// The site keeps one CNAME; the TXT always lands in the delegation zone.
-func TestChallengeRecordName(t *testing.T) {
+// A site with a delegation CNAME keeps one record in the delegation zone. A site
+// without one has nowhere to put a TXT the validator would read, so the caller
+// must fall back to the domain's own zone or refuse.
+func TestChallengeSlot(t *testing.T) {
 	ctx := context.Background()
 	noCNAME := func(context.Context, string) (string, error) { return "_acme-challenge.a.example.com.", nil }
-	got, err := challengeRecordNameWith(ctx, "A.Example.com", "acme.example.net.", noCNAME)
-	if err != nil || got != "a.example.com.acme.example.net" {
-		t.Fatalf("fallback name = %q, %v", got, err)
+	name, delegated, err := challengeSlotWith(ctx, "A.Example.com", "acme.example.net.", noCNAME)
+	if err != nil || delegated || name != "" {
+		t.Fatalf("no CNAME = %q %v %v", name, delegated, err)
 	}
 
 	// A published CNAME inside the zone decides the exact slot.
-	delegated := func(context.Context, string) (string, error) {
+	inZone := func(context.Context, string) (string, error) {
 		return "a.example.com.dcv.acme.example.net.", nil
 	}
-	got, err = challengeRecordNameWith(ctx, "a.example.com", "acme.example.net", delegated)
-	if err != nil || got != "a.example.com.dcv.acme.example.net" {
-		t.Fatalf("delegated name = %q, %v", got, err)
+	name, delegated, err = challengeSlotWith(ctx, "*.a.example.com", "acme.example.net", inZone)
+	if err != nil || !delegated || name != "a.example.com.dcv.acme.example.net" {
+		t.Fatalf("delegated = %q %v %v", name, delegated, err)
 	}
 
 	// Delegating somewhere else means our token cannot publish: say so instead
 	// of writing into the wrong zone.
 	outside := func(context.Context, string) (string, error) { return "a.example.com.other.net.", nil }
-	if _, err := challengeRecordNameWith(ctx, "a.example.com", "acme.example.net", outside); err == nil {
+	if _, _, err := challengeSlotWith(ctx, "a.example.com", "acme.example.net", outside); err == nil {
 		t.Fatal("expected an error for a CNAME outside the delegation zone")
 	}
 
-	if _, err := challengeRecordNameWith(ctx, "", "acme.example.net", noCNAME); err == nil {
+	if _, _, err := challengeSlotWith(ctx, "", "acme.example.net", noCNAME); err == nil {
 		t.Fatal("expected an error without a domain")
+	}
+}
+
+// Without a CNAME the only readable record is the direct one in the domain's own
+// zone, and only when the token may write it and no subdomain is delegated.
+func TestDirectName(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("name") == "lasitan.com" {
+			_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"zone1","name":"lasitan.com"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"success":true,"result":[]}`))
+	}))
+	defer srv.Close()
+	oldBase := cfAPIBase
+	cfAPIBase = srv.URL
+	defer func() { cfAPIBase = oldBase }()
+	oldNS := zoneDelegated
+	defer func() { zoneDelegated = oldNS }()
+
+	zoneDelegated = func(context.Context, string) bool { return false }
+	zone, name, err := newCFClient("tok").directName(context.Background(), "fuhwa.lasitan.com")
+	if err != nil || zone != "lasitan.com" || name != "_acme-challenge.fuhwa.lasitan.com" {
+		t.Fatalf("directName = %q %q %v", zone, name, err)
+	}
+
+	// A delegated subdomain would shadow the record written above it.
+	zoneDelegated = func(_ context.Context, n string) bool { return n == "fuhwa.lasitan.com" }
+	if _, _, err := newCFClient("tok").directName(context.Background(), "fuhwa.lasitan.com"); err == nil {
+		t.Fatal("expected an error for a shadowed record")
+	}
+
+	// A token that cannot edit the domain's zone has no direct slot at all.
+	zoneDelegated = func(context.Context, string) bool { return false }
+	if _, _, err := newCFClient("tok").directName(context.Background(), "fuhwa.other.org"); err == nil {
+		t.Fatal("expected an error when the zone is not visible")
 	}
 }
 

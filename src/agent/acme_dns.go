@@ -238,32 +238,87 @@ func (c *cfClient) delTXT(ctx context.Context, zone, recID string) error {
 	return c.call(ctx, http.MethodDelete, "/zones/"+z.ID+"/dns_records/"+recID, nil, nil)
 }
 
-// challengeRecordName is where the TXT must go. A published CNAME wins, so a
-// site that already delegates (even to a different slot in our zone) works;
-// otherwise the documented <domain>.<zone> slot is used.
-func challengeRecordName(ctx context.Context, domain, zone string) (string, error) {
-	return challengeRecordNameWith(ctx, domain, zone, dnsResolver.LookupCNAME)
+// baseDomain is the name a dns-01 order validates: lowercase, no trailing dot,
+// and the wildcard label dropped, because *.example.com validates example.com.
+func baseDomain(domain string) string {
+	d := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
+	return strings.TrimPrefix(d, "*.")
 }
 
-func challengeRecordNameWith(ctx context.Context, domain, zone string, lookup func(context.Context, string) (string, error)) (string, error) {
-	d := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
-	// A wildcard order still validates the base name.
-	d = strings.TrimPrefix(d, "*.")
+// lookupCNAME is a variable so tests can answer without a resolver.
+var lookupCNAME = dnsResolver.LookupCNAME
+
+// cnameTarget reports the published CNAME of q, when it is one that actually
+// points somewhere else.
+func cnameTargetWith(ctx context.Context, q string, lookup func(context.Context, string) (string, error)) (string, bool) {
+	cname, err := lookup(ctx, q)
+	if err != nil {
+		return "", false
+	}
+	cname = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cname)), ".")
+	if cname == "" || cname == q {
+		return "", false
+	}
+	return cname, true
+}
+
+// challengeSlot is where the TXT must go. A published delegation CNAME wins and
+// is honoured inside the delegation zone. Without one, the CA looks the TXT up
+// at _acme-challenge.<domain> itself, so the record can only go into that
+// domain's own zone — writing <domain>.<zone> then is a record the validator
+// never reads, which is exactly the NXDOMAIN a missing CNAME produces.
+func challengeSlot(ctx context.Context, identifier, zone string) (string, bool, error) {
+	return challengeSlotWith(ctx, identifier, zone, lookupCNAME)
+}
+
+func challengeSlotWith(ctx context.Context, identifier, zone string, lookup func(context.Context, string) (string, error)) (string, bool, error) {
+	d := baseDomain(identifier)
 	zone = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(zone)), ".")
 	if d == "" || zone == "" {
-		return "", errors.New("dns challenge needs a domain and a delegation zone")
+		return "", false, errors.New("dns challenge needs a domain and a delegation zone")
 	}
 	q := "_acme-challenge." + d
-	if cname, err := lookup(ctx, q); err == nil {
-		cname = strings.TrimSuffix(strings.ToLower(cname), ".")
-		if cname != "" && cname != q {
-			if !strings.HasSuffix(cname, "."+zone) {
-				return "", fmt.Errorf("%s delegates to %s, outside %s", q, cname, zone)
-			}
-			return cname, nil
+	if cname, ok := cnameTargetWith(ctx, q, lookup); ok {
+		if !strings.HasSuffix(cname, "."+zone) {
+			return "", false, fmt.Errorf("%s delegates to %s, outside %s", q, cname, zone)
+		}
+		return cname, true, nil
+	}
+	return "", false, nil
+}
+
+// directName is the record the CA reads when the site has no delegation CNAME:
+// _acme-challenge.<domain> in the domain's own zone. It is only offered when this
+// token may write that zone and nothing between the record and the zone is
+// delegated elsewhere, since a shadowed record would never be served.
+func (c *cfClient) directName(ctx context.Context, identifier string) (string, string, error) {
+	name := "_acme-challenge." + baseDomain(identifier)
+	z, err := c.resolveZone(ctx, name)
+	if err != nil {
+		return "", "", err
+	}
+	if shadowedByDelegation(ctx, name, z.Name) {
+		return "", "", fmt.Errorf("%s 被单独委派，写不进 %s", name, z.Name)
+	}
+	return z.Name, name, nil
+}
+
+// shadowedByDelegation reports whether a name between record and zone carries its
+// own NS delegation, which would hide anything written in the zone above it.
+func shadowedByDelegation(ctx context.Context, record, zone string) bool {
+	name := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(record)), ".")
+	zone = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(zone)), ".")
+	if !strings.HasSuffix(name, "."+zone) {
+		return false
+	}
+	labels := strings.Split(name, ".")
+	zl := len(strings.Split(zone, "."))
+	for i := 1; i+zl < len(labels); i++ {
+		if zoneDelegated(ctx, strings.Join(labels[i:], ".")) {
+			return true
 		}
 	}
-	return d + "." + zone, nil
+	return false
 }
 
 // waitTXT blocks until the public resolver answers the value, so Accept is only
@@ -289,9 +344,31 @@ func waitTXT(ctx context.Context, name, value string) error {
 	}
 }
 
-// publishDNS writes the challenge TXT into the delegation zone and returns the
-// cleanup that removes it. The record must stay until the order has been
-// validated, so cleanup runs after WaitAuthorization, never before.
+// publishTXT writes the challenge record, waits until the public resolver serves
+// it, and returns the cleanup that deletes it. The record must stay until the
+// order has been validated, so cleanup runs after WaitAuthorization.
+func (c *cfClient) publishTXT(ctx context.Context, zone, name, value string) (func(), error) {
+	recID, err := c.putTXT(ctx, zone, name, value)
+	if err != nil {
+		return nil, fmt.Errorf("dns publish %s: %w", name, err)
+	}
+	cleanup := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := c.delTXT(ctx, zone, recID); err != nil {
+			fmt.Fprintf(os.Stderr, "lasitan-cluster: acme dns cleanup %s: %v\n", name, err)
+		}
+	}
+	if err := waitTXT(ctx, name, value); err != nil {
+		cleanup()
+		return nil, err
+	}
+	return cleanup, nil
+}
+
+// publishDNS writes the challenge TXT where the CA will actually read it. The
+// record must stay until the order has been validated, so the returned cleanup
+// runs after WaitAuthorization, never before.
 func (a *acmeIssuer) publishDNS(ctx context.Context, client *acme.Client, chal *acme.Challenge, identifier string) (func(), error) {
 	zone := strings.TrimSpace(a.policy.DNSZone)
 	if zone == "" {
@@ -305,25 +382,20 @@ func (a *acmeIssuer) publishDNS(ctx context.Context, client *acme.Client, chal *
 	if err != nil {
 		return nil, fmt.Errorf("acme dns record: %w", err)
 	}
-	name, err := challengeRecordName(ctx, identifier, zone)
-	if err != nil {
-		return nil, err
-	}
 	cf := newCFClient(token)
-	recID, err := cf.putTXT(ctx, zone, name, value)
+	target, delegated, err := challengeSlot(ctx, identifier, zone)
 	if err != nil {
-		return nil, fmt.Errorf("dns publish %s: %w", name, err)
-	}
-	cleanup := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := cf.delTXT(ctx, zone, recID); err != nil {
-			fmt.Fprintf(os.Stderr, "lasitan-cluster: acme dns cleanup %s: %v\n", name, err)
-		}
-	}
-	if err := waitTXT(ctx, name, value); err != nil {
-		cleanup()
 		return nil, err
 	}
-	return cleanup, nil
+	if delegated {
+		return cf.publishTXT(ctx, zone, target, value)
+	}
+	// Without the delegation CNAME the only record the validator reads is the
+	// direct one, so use it whenever this token can edit the domain's own zone.
+	zoneName, name, derr := cf.directName(ctx, identifier)
+	if derr == nil {
+		return cf.publishTXT(ctx, zoneName, name, value)
+	}
+	d := baseDomain(identifier)
+	return nil, fmt.Errorf("_acme-challenge.%s 缺少 CNAME %s.%s，该 token 也改不了 %s 的 zone", d, d, strings.TrimSuffix(zone, "."), d)
 }

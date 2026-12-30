@@ -51,7 +51,7 @@ nginx 不是全局配置，而是**每张卡片各一份**：
 为什么签发在卡片而不是 Master：证书私钥只在终止 TLS 的那张卡片上，Master 只保存策略与结果。验证方式有两种：
 
 - **HTTP-01**（`challenge: http`）：校验请求打在真正提供该域名服务的卡片 :80 上，只能校验具体主机名。
-- **DNS-01 + DCV 委派**（`challenge: dns`，面板默认）：站点侧只放一条 CNAME，`_acme-challenge.example.com → example.com.<委派区>`，所有校验 TXT 都写进同一个委派区（Cloudflare），由卡片调 Cloudflare API 下发。站点不必开 80，适合 80 被占或整站只跑 443 的机器。
+- **DNS-01 + DCV 委派**（`challenge: dns`，面板默认）：站点侧通常只放一条 CNAME，`_acme-challenge.example.com → example.com.<委派区>`，所有校验 TXT 都写进同一个委派区（Cloudflare），由卡片调 Cloudflare API 下发；token 本身就能编辑该域名的 zone 时，连这条 CNAME 也不需要，直接写标准 DNS-01 记录。站点不必开 80，适合 80 被占或整站只跑 443 的机器。
 
 **一张证书一个根域名**：`wildcard: true` 时，同一根域名下的所有站点共用一张证书，名字集合是「根域名 + `*.根域名` + 各站点名」，文件按根域名命名（`certs/acme/example.com.crt`）。所以 `www.example.com` 与 `api.example.com` 只签一次，`a.b.example.com` 也在里面。根域名由 `core.CertApex` 取可注册后缀的最后两段（`com.cn`、`co.uk` 这类两段公共后缀单独列了表）。`wildcard: false` 时退回按站点 `server_name` 逐站点签发。泛域名只能走 DNS-01，`http` 策略下打开泛域名会被 `NormalizeNginxAcme` 拒绝。
 
@@ -63,7 +63,7 @@ flowchart LR
   B --> C[卡片 reconcile 前 ensureCerts]
   C -->|即将到期或缺失| D{验证方式}
   D -->|HTTP-01| E[写 webroot 或临时 :80 监听]
-  D -->|DNS-01 委派| F[Cloudflare 在委派区建 TXT]
+  D -->|DNS-01| F[有委派 CNAME 写委派区 无则写域名自己的 zone]
   F --> G[公网解析可见后应答]
   E --> H[写 certs/acme/<primary>.crt|.key]
   G --> H
@@ -75,7 +75,8 @@ flowchart LR
 
 - **路径约定**：`core.AcmeCertBase(domain)` = `/etc/lasitan/nginx/certs/acme/<domain>`，`domain` 是证书组的根域名（`wildcard:false` 时是站点首个名字）；Master 渲染配置时也按同一函数取路径，两边不会漂移。
 - **webroot 只属于 HTTP-01**：`/etc/lasitan/nginx/acme`。HTTP-01 时主配置加一个 `listen 80 default_server` 的兜底 server，每个站点块插入 `location ^~ /.well-known/acme-challenge/`；**DNS-01 时这两处都不渲染**，卡片不再为校验开 80。首次签发时 nginx 可能还没起来，`serveChallenge()` 会额外尝试临时占用 `:80`。
-- **DCV 委派约定**：TXT 落在 `<域名>.<委派区>`（如 `a.example.com.acme.example.net`）。卡片先查 `_acme-challenge.<域名>` 的真实 CNAME：指向委派区内就按真实目标写；没配 CNAME 就按上面的约定名写；指到委派区以外则直接报错，不往错区里写。写完用 `1.1.1.1` 轮询到 TXT 可见才应答校验，校验完成后按记录 id 删除。
+- **DCV 委派约定**：站点先放一条 CNAME，`_acme-challenge.example.com → example.com.<委派区>`，TXT 就落在 `<域名>.<委派区>`（如 `a.example.com.acme.example.net`）。卡片先查这条 CNAME：指向委派区内就按真实目标写；指到委派区以外则直接报错，不往错区里写。写完用 `1.1.1.1` 轮询到 TXT 可见才应答校验，校验完成后按记录 id 删除。
+- **没有 CNAME 时不写约定名**：CA 在 `_acme-challenge.<域名>` 上找不到记录就回 NXDOMAIN，写 `<域名>.<委派区>` 这类只有我们自己知道的名字等于写了个没人读的记录，两分钟后必然超时。所以缺 CNAME 时先看这个 token 能不能编辑该域名自己的 zone：能就按标准 DNS-01 直接写 `_acme-challenge.<域名>`，一条 CNAME 都不用建；不能就当场报错并给出需要的记录，如 `_acme-challenge.fuhwa.lasitan.com 缺少 CNAME fuhwa.lasitan.com.acme.kongchengli.cn`。中间任何一级子域自己带 NS 委派时也算「写不进去」，父 zone 里的记录会被遮蔽。
 - **委派区不必自己是 zone**：Cloudflare 的 token 只能在它可见的 zone 里写记录，所以委派区填的是某个 zone 的子域时（例如填 `acme.kongchengli.cn`、token 管的是 `kongchengli.cn`），卡片会逐级向上找到这个 token 能编辑的那个 zone，记录仍写到完整名字 `…acme.kongchengli.cn`。若该子域本身已是独立 zone（有自己的 NS）而 token 看不到它，父 zone 里写的记录会被遮蔽，卡片直接报「需给 token 加上该 zone 的 DNS 编辑权限」，不等两分钟后超时。一个 zone 都看不到时，报错会列出该 token 实际可编辑的 zone 名，便于区分权限问题与拼写错误。
 - **令牌是密文**：Cloudflare API Token（只需该委派区的 `Zone.DNS` 编辑权限）存在 Master 的 `meta` 里，随策略下发给卡片；`GET /api/nginx` 只回 `dnsReady`，永远不回 token。面板留空保存表示沿用已存 token，不会被清掉。
 - **续期窗口**：`renewBeforeDays`（默认 30，上限 90，卡片侧同样按 89 天硬上限收敛）。每次 reconcile 都会检查到期时间，进入窗口就重新签发；续期成功会强制 reload。DNS-01 的订单预算放宽到 6 分钟，等传播用。
