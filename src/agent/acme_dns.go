@@ -279,8 +279,14 @@ func challengeSlotWith(ctx context.Context, identifier, zone string, lookup func
 	}
 	q := "_acme-challenge." + d
 	if cname, ok := cnameTargetWith(ctx, q, lookup); ok {
+		// A CNAME straight at the delegation zone is the shortest form an
+		// operator can write, and it works: the CA then reads the TXT at the zone
+		// apex, where every domain's values can sit side by side.
+		if cname == zone {
+			return zone, true, nil
+		}
 		if !strings.HasSuffix(cname, "."+zone) {
-			return "", false, fmt.Errorf("%s delegates to %s, outside %s", q, cname, zone)
+			return "", false, fmt.Errorf("%s delegates to %s, outside %s; point it at %s or at the zone itself", q, cname, zone, d+"."+zone)
 		}
 		return cname, true, nil
 	}

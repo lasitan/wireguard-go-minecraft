@@ -29,6 +29,14 @@ func TestChallengeSlot(t *testing.T) {
 		t.Fatalf("delegated = %q %v %v", name, delegated, err)
 	}
 
+	// Pointing the CNAME straight at the delegation zone is accepted: the TXT
+	// then lives at the zone apex, where all domains' values coexist.
+	atZone := func(context.Context, string) (string, error) { return "ACME.Example.NET.", nil }
+	name, delegated, err = challengeSlotWith(ctx, "lasitan.com", "acme.example.net", atZone)
+	if err != nil || !delegated || name != "acme.example.net" {
+		t.Fatalf("cname at the zone = %q %v %v", name, delegated, err)
+	}
+
 	// Delegating somewhere else means our token cannot publish: say so instead
 	// of writing into the wrong zone.
 	outside := func(context.Context, string) (string, error) { return "a.example.com.other.net.", nil }
