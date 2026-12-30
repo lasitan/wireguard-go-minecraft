@@ -159,12 +159,8 @@ func (a *acmeIssuer) issue(ctx context.Context, domains []string, certPath, keyP
 	if email := strings.TrimSpace(a.policy.Email); email != "" {
 		acct.Contact = []string{"mailto:" + email}
 	}
-	if _, err := client.Register(ctx, acct, acme.AcceptTOS); err != nil {
-		var ae *acme.Error
-		// Already registered for this key is fine.
-		if !errors.As(err, &ae) || ae.StatusCode != http.StatusConflict {
-			return fmt.Errorf("acme register: %w", err)
-		}
+	if _, err := client.Register(ctx, acct, acme.AcceptTOS); err != nil && !alreadyRegistered(err) {
+		return fmt.Errorf("acme register: %w", err)
 	}
 
 	order, err := client.AuthorizeOrder(ctx, acme.DomainIDs(domains...))
@@ -249,6 +245,23 @@ func (a *acmeIssuer) issue(ctx context.Context, domains []string, certPath, keyP
 	}
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
 	return writePair(certPath, keyPath, []byte(chain.String()), keyPEM)
+}
+
+// alreadyRegistered reports whether Register failed only because this card's key
+// already has an account at the CA — normal on every renewal, and on the second
+// attempt after a failed order. RFC 8555 answers 200 for a known key and
+// x/crypto turns that into acme.ErrAccountAlreadyExists; older servers reply 409
+// as a problem document. Both leave the client's account URL cached, so the
+// order can go ahead. Anything else is a real failure.
+func alreadyRegistered(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, acme.ErrAccountAlreadyExists) {
+		return true
+	}
+	var ae *acme.Error
+	return errors.As(err, &ae) && ae.StatusCode == http.StatusConflict
 }
 
 // accountKey keeps one ACME account per card in /var/lib/lasitan-acme.

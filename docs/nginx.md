@@ -81,7 +81,7 @@ flowchart LR
 - **续期窗口**：`renewBeforeDays`（默认 30，上限 90，卡片侧同样按 89 天硬上限收敛）。每次 reconcile 都会检查到期时间，进入窗口就重新签发；续期成功会强制 reload。DNS-01 的订单预算放宽到 6 分钟，等传播用。
 - **失败降级**：签发失败时若本地没有证书，会写一张 7 天自签证书，让 `nginx -t` 能过、站点能起，同时把错误写进 `NginxStatus.certs[].error` 并在面板上显示。ACME 出错**不会**让隧道 revision 失败。自签占位证书**不算已签发**（发行者等于主体即视为占位），下一次下发会重新尝试续期，占位证书不会把重试卡住一星期。
 - **删除语义**：证书被任何站点引用（无论手动还是自动）时拒绝删除。想停掉某域名，先把站点的「自动申请并续期」关掉，再删证书。
-- **账号**：每张卡片在 `/var/lib/lasitan-acme/account.key` 保留一个 ACME 账号（ECDSA P-256），首次签发时自动注册。
+- **账号**：每张卡片在 `/var/lib/lasitan-acme/account.key` 保留一个 ACME 账号（ECDSA P-256），首次签发时自动注册。密钥是长期的，所以每次续期都是「拿已有密钥再注册一次」，CA 对这种请求回 200 而不是 201，`x/crypto/acme` 把它翻译成 `acme.ErrAccountAlreadyExists` —— 这属于正常结果（客户端此时已缓存账号 URL），`alreadyRegistered()` 一并容忍它和旧服务器的 409，只有别的错误才中断签发。
 - **策略来源与优先级**（`lasitan-cluster-master.json`）：
 
 ```json
