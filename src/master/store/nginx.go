@@ -79,13 +79,6 @@ func (s *Store) UpsertACMECert(nodeID string, rep core.NginxCertReport) error {
 	if len(rep.Domains) == 0 || rep.CertPEM == "" || rep.KeyPEM == "" {
 		return nil
 	}
-	// A card's self-signed placeholder is not a certificate an operator can hand
-	// to another site: it only covers the machine that wrote it. Keeping it out of
-	// the library leaves the panel showing the truth, one placeholder on the card
-	// until a CA signs.
-	if rep.SelfSigned {
-		return nil
-	}
 	primary := strings.ToLower(strings.TrimSpace(rep.Domains[0]))
 	if primary == "" {
 		return nil
@@ -97,6 +90,14 @@ func (s *Store) UpsertACMECert(nodeID string, rep core.NginxCertReport) error {
 	leaf, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
 		return err
+	}
+	// A card's self-signed placeholder is not a certificate an operator can hand
+	// to another site: it only covers the machine that wrote it. Keeping it out of
+	// the library leaves the panel showing the truth, one placeholder on the card
+	// until a CA signs. Judging by the file itself also covers cards still running
+	// an agent that cannot flag it.
+	if rep.SelfSigned || leaf.Issuer.String() == leaf.Subject.String() {
+		return nil
 	}
 	keyBlock, _ := pem.Decode([]byte(rep.KeyPEM))
 	if keyBlock == nil {
