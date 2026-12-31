@@ -1,4 +1,5 @@
 lasitan-cluster
+/build/
 /dist/
 /*.deb
 /*-dbgsym_*.deb
