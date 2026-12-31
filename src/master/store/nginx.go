@@ -79,6 +79,13 @@ func (s *Store) UpsertACMECert(nodeID string, rep core.NginxCertReport) error {
 	if len(rep.Domains) == 0 || rep.CertPEM == "" || rep.KeyPEM == "" {
 		return nil
 	}
+	// A card's self-signed placeholder is not a certificate an operator can hand
+	// to another site: it only covers the machine that wrote it. Keeping it out of
+	// the library leaves the panel showing the truth, one placeholder on the card
+	// until a CA signs.
+	if rep.SelfSigned {
+		return nil
+	}
 	primary := strings.ToLower(strings.TrimSpace(rep.Domains[0]))
 	if primary == "" {
 		return nil
