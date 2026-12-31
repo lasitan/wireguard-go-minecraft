@@ -122,16 +122,17 @@ func enrollWithKey(b *config.AgentBootstrap) error {
 }
 
 const (
-	wsBackoffMin = time.Second
-	wsBackoffMax = time.Minute
-	// httpFallbackWindow is how long to poll over HTTP before retrying WS
-	// (e.g. an older Master without /api/agent/ws).
+	linkBackoffMin = time.Second
+	linkBackoffMax = time.Minute
+	// httpFallbackWindow is how long to poll over HTTP before retrying the gRPC
+	// long connection, which is what a Master behind a proxy that drops HTTP/2
+	// leaves as the only working path.
 	httpFallbackWindow = time.Minute
 )
 
-// ConfigLoop keeps the agent in sync with Master. It prefers the binary
-// long connection (gRPC first, WebSocket second: config push + stats) and
-// falls back to HTTP polling while neither endpoint is reachable.
+// ConfigLoop keeps the agent in sync with Master. The control channel is the
+// gRPC long connection (config push + stats); HTTP polling covers the window
+// where that stream cannot be established at all.
 func ConfigLoop(
 	dev *device.Device,
 	logger *device.Logger,
@@ -159,30 +160,30 @@ func ConfigLoop(
 		cancel()
 	}()
 
-	ws := &wsClient{boot: boot, dev: dev, counter: counter, ap: ap}
-	ws.retrying.Store(-1)
-	backoff := wsBackoffMin
+	ctl := &controlClient{boot: boot, dev: dev, counter: counter, ap: ap}
+	ctl.retrying.Store(-1)
+	backoff := linkBackoffMin
 	for ctx.Err() == nil {
 		if err := ensureEnrolled(boot); err != nil {
 			fmt.Fprintf(os.Stderr, "lasitan-cluster: waiting for Master (%v)\n", err)
 			if !sleepCtx(ctx, jitter(backoff)) {
 				return
 			}
-			if backoff < wsBackoffMax {
+			if backoff < linkBackoffMax {
 				backoff *= 2
-				if backoff > wsBackoffMax {
-					backoff = wsBackoffMax
+				if backoff > linkBackoffMax {
+					backoff = linkBackoffMax
 				}
 			}
 			continue
 		}
-		backoff = wsBackoffMin
-		connected, err := ws.run(ctx)
+		backoff = linkBackoffMin
+		connected, err := ctl.run(ctx)
 		if ctx.Err() != nil {
 			return
 		}
 		if connected {
-			backoff = wsBackoffMin
+			backoff = linkBackoffMin
 			fmt.Fprintf(os.Stderr, "lasitan-cluster: master link lost: %v; reconnecting\n", err)
 		} else {
 			fmt.Fprintf(os.Stderr, "lasitan-cluster: master link unavailable (%v); HTTP polling for %s\n", err, httpFallbackWindow)
@@ -192,8 +193,8 @@ func ConfigLoop(
 			return
 		}
 		backoff *= 2
-		if backoff > wsBackoffMax {
-			backoff = wsBackoffMax
+		if backoff > linkBackoffMax {
+			backoff = linkBackoffMax
 		}
 	}
 }

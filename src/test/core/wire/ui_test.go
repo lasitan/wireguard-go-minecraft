@@ -22,7 +22,7 @@ func TestUIMessagesRoundTrip(t *testing.T) {
 	}
 
 	in := Presence{NowMs: 1_700_000_000_123, Nodes: []PresenceNode{
-		{NodeID: "a", Link: LinkWS, LastSeenMs: 1_700_000_000_000, RxRate: 1234.5, TxRate: 0.25, RTTMicros: 3500},
+		{NodeID: "a", Link: LinkGRPC, LastSeenMs: 1_700_000_000_000, RxRate: 1234.5, TxRate: 0.25, RTTMicros: 3500},
 		{NodeID: "b", Link: LinkOffline},
 	}}
 	var out Presence

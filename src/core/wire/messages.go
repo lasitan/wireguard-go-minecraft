@@ -2,7 +2,7 @@ package wire
 
 import "net/netip"
 
-// Hello is the first frame an agent sends after the WebSocket upgrade.
+// Hello is the first frame an agent sends on the control stream.
 type Hello struct {
 	Token    string
 	Version  string

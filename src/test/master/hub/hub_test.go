@@ -4,47 +4,75 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/coder/websocket"
+	"net"
+	"sync"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+
 	"golang.zx2c4.com/wireguard/src/core"
+	"golang.zx2c4.com/wireguard/src/core/grpclink"
 	"golang.zx2c4.com/wireguard/src/core/wire"
 	. "golang.zx2c4.com/wireguard/src/master/hub"
 	"golang.zx2c4.com/wireguard/src/master/stats"
 	"golang.zx2c4.com/wireguard/src/master/store"
 	"golang.zx2c4.com/wireguard/src/master/storetest"
-	"net/http"
-	"net/http/httptest"
-	"strings"
-	"sync"
-	"testing"
-	"time"
 )
 
-func newHubFixture(t *testing.T) (*store.Store, *Hub, *httptest.Server) {
-	t.Helper()
-	st := storetest.Open(t, "10.10.0.0/16")
-	hub := NewHub(st, stats.NewStatsService(st))
-	srv := httptest.NewServer(http.HandlerFunc(hub.ServeWS))
-	t.Cleanup(srv.Close)
-	return st, hub, srv
+// testAgent is the agent side of one gRPC control stream.
+type testAgent struct {
+	cc *grpc.ClientConn
+	st grpclink.Stream
 }
 
-func dialAgent(ctx context.Context, srv *httptest.Server, token string) (*websocket.Conn, error) {
-	url := "ws" + strings.TrimPrefix(srv.URL, "http")
-	ws, _, err := websocket.Dial(ctx, url, nil)
+func (a *testAgent) send(ctx context.Context, t wire.MsgType, seq uint32, payload []byte) error {
+	return a.st.Send(wire.EncodeFrame(t, seq, payload))
+}
+
+func (a *testAgent) close() {
+	_ = a.st.Close()
+	_ = a.cc.Close()
+}
+
+// newHubFixture serves the Hub's gRPC control service on a real port, which is
+// how the API server mounts it, so sessions here behave exactly like sessions
+// from a real card.
+func newHubFixture(t *testing.T) (*store.Store, *Hub, string) {
+	t.Helper()
+	st := storetest.Open(t, "10.10.0.0/16")
+	h := NewHub(st, stats.NewStatsService(st))
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gs := grpclink.NewServer(h.GRPCHandler())
+	go func() { _ = gs.Serve(lis) }()
+	t.Cleanup(gs.Stop)
+	return st, h, lis.Addr().String()
+}
+
+func dialAgent(ctx context.Context, addr, token string) (*testAgent, error) {
+	cc, err := grpclink.Dial(addr, false)
 	if err != nil {
 		return nil, err
 	}
-	ws.SetReadLimit(wire.MaxFrameBytes)
-	hello := wire.EncodeFrame(wire.TypeHello, 1, wire.Hello{Token: token, Version: "test"}.Marshal())
-	if err := ws.Write(ctx, websocket.MessageBinary, hello); err != nil {
-		ws.CloseNow()
+	st, err := grpclink.Open(ctx, cc)
+	if err != nil {
+		_ = cc.Close()
 		return nil, err
 	}
-	return ws, nil
+	a := &testAgent{cc: cc, st: st}
+	hello := wire.Hello{Token: token, Version: "test"}
+	if err := a.send(ctx, wire.TypeHello, 1, hello.Marshal()); err != nil {
+		a.close()
+		return nil, err
+	}
+	return a, nil
 }
 
-func readFrame(ctx context.Context, ws *websocket.Conn) (wire.Frame, error) {
-	_, b, err := ws.Read(ctx)
+func readFrame(ctx context.Context, a *testAgent) (wire.Frame, error) {
+	b, err := a.st.Recv()
 	if err != nil {
 		return wire.Frame{}, err
 	}
@@ -53,20 +81,20 @@ func readFrame(ctx context.Context, ws *websocket.Conn) (wire.Frame, error) {
 
 // readNonPing reads the next frame, answering heartbeat Pings like a real
 // agent. Slow runners can exceed hubPingInterval between two expected frames.
-func readNonPing(ctx context.Context, ws *websocket.Conn) (wire.Frame, error) {
+func readNonPing(ctx context.Context, a *testAgent) (wire.Frame, error) {
 	for {
-		f, err := readFrame(ctx, ws)
+		f, err := readFrame(ctx, a)
 		if err != nil || f.Type != wire.TypePing {
 			return f, err
 		}
-		if err := ws.Write(ctx, websocket.MessageBinary, wire.EncodeFrame(wire.TypePong, f.Seq, f.Payload)); err != nil {
+		if err := a.send(ctx, wire.TypePong, f.Seq, f.Payload); err != nil {
 			return f, err
 		}
 	}
 }
 
 func TestHubHandshakeStatsAndPush(t *testing.T) {
-	st, hub, srv := newHubFixture(t)
+	st, hub, addr := newHubFixture(t)
 	node, err := st.Enroll("a", core.RoleClient, "", 0)
 	if err != nil {
 		t.Fatal(err)
@@ -74,13 +102,13 @@ func TestHubHandshakeStatsAndPush(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	ws, err := dialAgent(ctx, srv, node.Token)
+	a, err := dialAgent(ctx, addr, node.Token)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ws.CloseNow()
+	defer a.close()
 
-	f, err := readFrame(ctx, ws)
+	f, err := readFrame(ctx, a)
 	if err != nil || f.Type != wire.TypeHelloAck {
 		t.Fatalf("want HelloAck, got %v %v", f.Type, err)
 	}
@@ -88,7 +116,7 @@ func TestHubHandshakeStatsAndPush(t *testing.T) {
 	if err := ack.Unmarshal(f.Payload); err != nil || ack.NodeID != node.ID {
 		t.Fatalf("ack: %+v %v", ack, err)
 	}
-	f, err = readFrame(ctx, ws)
+	f, err = readFrame(ctx, a)
 	if err != nil || f.Type != wire.TypeConfigPush {
 		t.Fatalf("want ConfigPush, got %v %v", f.Type, err)
 	}
@@ -98,8 +126,7 @@ func TestHubHandshakeStatsAndPush(t *testing.T) {
 	}
 
 	for i, rx := range []uint64{100, 300} {
-		b := wire.EncodeFrame(wire.TypeStats, uint32(i+2), wire.Stats{RxBytes: rx, TxBytes: rx / 2}.Marshal())
-		if err := ws.Write(ctx, websocket.MessageBinary, b); err != nil {
+		if err := a.send(ctx, wire.TypeStats, uint32(i+2), wire.Stats{RxBytes: rx, TxBytes: rx / 2}.Marshal()); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -116,22 +143,22 @@ func TestHubHandshakeStatsAndPush(t *testing.T) {
 	}
 
 	hub.PushAll()
-	f, err = readFrame(ctx, ws)
+	f, err = readFrame(ctx, a)
 	if err != nil || f.Type != wire.TypeConfigPush {
 		t.Fatalf("want pushed config, got %v %v", f.Type, err)
 	}
 }
 
 func TestHubRejectsBadToken(t *testing.T) {
-	_, hub, srv := newHubFixture(t)
+	_, hub, addr := newHubFixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ws, err := dialAgent(ctx, srv, "nope")
+	a, err := dialAgent(ctx, addr, "nope")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ws.CloseNow()
-	f, err := readFrame(ctx, ws)
+	defer a.close()
+	f, err := readFrame(ctx, a)
 	if err != nil || f.Type != wire.TypeError {
 		t.Fatalf("want Error, got %v %v", f.Type, err)
 	}
@@ -145,30 +172,30 @@ func TestHubRejectsBadToken(t *testing.T) {
 }
 
 func TestHubReplacesDuplicateConnection(t *testing.T) {
-	st, hub, srv := newHubFixture(t)
+	st, hub, addr := newHubFixture(t)
 	node, err := st.Enroll("a", core.RoleClient, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	first, err := dialAgent(ctx, srv, node.Token)
+	first, err := dialAgent(ctx, addr, node.Token)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer first.CloseNow()
+	defer first.close()
 	if _, err := readFrame(ctx, first); err != nil {
 		t.Fatal(err)
 	}
-	second, err := dialAgent(ctx, srv, node.Token)
+	second, err := dialAgent(ctx, addr, node.Token)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer second.CloseNow()
+	defer second.close()
 	if _, err := readFrame(ctx, second); err != nil {
 		t.Fatal(err)
 	}
-	// The old connection must be closed by the server.
+	// The old stream must be ended by the server.
 	for {
 		if _, err := readFrame(ctx, first); err != nil {
 			break
@@ -186,7 +213,7 @@ func TestHubManyConnections(t *testing.T) {
 		t.Skip("stress test")
 	}
 	const n = 1000
-	st, hub, srv := newHubFixture(t)
+	st, hub, addr := newHubFixture(t)
 	tokens := make([]string, n)
 	for i := range tokens {
 		node, err := st.Enroll(fmt.Sprintf("n%d", i), core.RoleClient, "", 0)
@@ -198,7 +225,7 @@ func TestHubManyConnections(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	conns := make([]*websocket.Conn, n)
+	conns := make([]*testAgent, n)
 	var wg sync.WaitGroup
 	errs := make(chan error, n)
 	sem := make(chan struct{}, 64)
@@ -208,20 +235,19 @@ func TestHubManyConnections(t *testing.T) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			ws, err := dialAgent(ctx, srv, tokens[i])
+			a, err := dialAgent(ctx, addr, tokens[i])
 			if err != nil {
 				errs <- err
 				return
 			}
-			conns[i] = ws
+			conns[i] = a
 			for want := 0; want < 2; want++ { // HelloAck + ConfigPush
-				if _, err := readNonPing(ctx, ws); err != nil {
+				if _, err := readNonPing(ctx, a); err != nil {
 					errs <- err
 					return
 				}
 			}
-			b := wire.EncodeFrame(wire.TypeStats, 2, wire.Stats{RxBytes: 1, TxBytes: 1}.Marshal())
-			if err := ws.Write(ctx, websocket.MessageBinary, b); err != nil {
+			if err := a.send(ctx, wire.TypeStats, 2, wire.Stats{RxBytes: 1, TxBytes: 1}.Marshal()); err != nil {
 				errs <- err
 			}
 		}(i)
@@ -232,9 +258,9 @@ func TestHubManyConnections(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() {
-		for _, c := range conns {
-			if c != nil {
-				c.CloseNow()
+		for _, a := range conns {
+			if a != nil {
+				a.close()
 			}
 		}
 	}()
@@ -245,15 +271,15 @@ func TestHubManyConnections(t *testing.T) {
 	start := time.Now()
 	hub.PushAll()
 	var got sync.WaitGroup
-	for _, ws := range conns {
+	for _, a := range conns {
 		got.Add(1)
-		go func(ws *websocket.Conn) {
+		go func(a *testAgent) {
 			defer got.Done()
-			f, err := readNonPing(ctx, ws)
+			f, err := readNonPing(ctx, a)
 			if err != nil || f.Type != wire.TypeConfigPush {
 				t.Errorf("push: %v %v", f.Type, err)
 			}
-		}(ws)
+		}(a)
 	}
 	got.Wait()
 	t.Logf("pushed config to %d agents in %v", n, time.Since(start))

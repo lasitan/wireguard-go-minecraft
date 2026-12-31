@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,10 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/websocket"
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/h2c"
 
 	"golang.zx2c4.com/wireguard/src/core"
 	"golang.zx2c4.com/wireguard/src/core/config"
+	"golang.zx2c4.com/wireguard/src/core/grpclink"
 	"golang.zx2c4.com/wireguard/src/core/wire"
 	. "golang.zx2c4.com/wireguard/src/master/api"
 	"golang.zx2c4.com/wireguard/src/master/storetest"
@@ -29,6 +32,20 @@ type upgradeReply struct {
 	Upgrade UpgradeReport   `json:"upgrade"`
 }
 
+// serveH2C puts the Master on a free port with h2c, so one endpoint answers
+// both the REST API and the gRPC control stream, exactly like production.
+func serveH2C(t *testing.T, s *Server) string {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: h2c.NewHandler(s.Handler(), &http2.Server{})}
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return "http://" + lis.Addr().String()
+}
+
 // newAPIFixtureAt is newAPIFixture with a caller-chosen data dir, so a test can
 // restart the Master on the same state.
 func newAPIFixtureAt(t *testing.T, dir string) (*Server, *apiClient) {
@@ -39,9 +56,7 @@ func newAPIFixtureAt(t *testing.T, dir string) (*Server, *apiClient) {
 	}
 	t.Cleanup(func() { s.Store().Close() })
 	storetest.SetSettings(t, s.Store(), "10.10.0.0/24")
-	srv := httptest.NewServer(s.Handler())
-	t.Cleanup(srv.Close)
-	c := &apiClient{t: t, base: srv.URL}
+	c := &apiClient{t: t, base: serveH2C(t, s)}
 	var login struct{ Token string }
 	if c.do(http.MethodPost, "/api/login", map[string]string{"password": "pw"}, &login) != 200 {
 		t.Fatal("login failed")
@@ -57,21 +72,29 @@ func fakeAgent(t *testing.T, base, token, version string, ackOK bool) <-chan wir
 	cmds := make(chan wire.UpdateCmd, 4)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel)
-	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(base, "http")+"/api/agent/ws", nil)
+	addr, secure, err := grpclink.Target(base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { ws.CloseNow() })
-	hello := wire.EncodeFrame(wire.TypeHello, 1, wire.Hello{Token: token, Version: version}.Marshal())
-	if err := ws.Write(ctx, websocket.MessageBinary, hello); err != nil {
+	cc, err := grpclink.Dial(addr, secure)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ws.Read(ctx); err != nil { // HelloAck
+	t.Cleanup(func() { _ = cc.Close() })
+	st, err := grpclink.Open(ctx, cc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := wire.EncodeFrame(wire.TypeHello, 1, wire.Hello{Token: token, Version: version}.Marshal())
+	if err := st.Send(hello); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Recv(); err != nil { // HelloAck
 		t.Fatal(err)
 	}
 	go func() {
 		for {
-			_, b, err := ws.Read(ctx)
+			b, err := st.Recv()
 			if err != nil {
 				return
 			}
@@ -88,7 +111,7 @@ func fakeAgent(t *testing.T, base, token, version string, ackOK bool) <-chan wir
 			if !ackOK {
 				ack.Message = "升级进程启动失败：磁盘已满"
 			}
-			_ = ws.Write(ctx, websocket.MessageBinary, wire.EncodeFrame(wire.TypeUpdateAck, 2, ack.Marshal()))
+			_ = st.Send(wire.EncodeFrame(wire.TypeUpdateAck, 2, ack.Marshal()))
 		}
 	}()
 	return cmds

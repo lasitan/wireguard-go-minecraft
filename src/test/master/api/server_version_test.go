@@ -2,15 +2,16 @@ package api_test
 
 import (
 	"context"
-	"github.com/coder/websocket"
-	"golang.zx2c4.com/wireguard/src/core"
-	"golang.zx2c4.com/wireguard/src/core/wire"
-	. "golang.zx2c4.com/wireguard/src/master/api"
-	"golang.zx2c4.com/wireguard/src/update"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.zx2c4.com/wireguard/src/core"
+	"golang.zx2c4.com/wireguard/src/core/grpclink"
+	"golang.zx2c4.com/wireguard/src/core/wire"
+	. "golang.zx2c4.com/wireguard/src/master/api"
+	"golang.zx2c4.com/wireguard/src/update"
 )
 
 func TestVersionAPI(t *testing.T) {
@@ -25,17 +26,26 @@ func TestVersionAPI(t *testing.T) {
 	newAgent, _ := s.Store().Enroll("new", core.RoleClient, "", 0)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	addr, secure, err := grpclink.Target(c.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cc, err := grpclink.Dial(addr, secure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cc.Close()
 	for _, a := range []struct{ token, ver string }{{oldAgent.Token, "lasitan-agent/2"}, {newAgent.Token, "2.0.3"}} {
-		ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(c.base, "http")+"/api/agent/ws", nil)
+		st, err := grpclink.Open(ctx, cc)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer ws.CloseNow()
+		defer st.Close()
 		hello := wire.EncodeFrame(wire.TypeHello, 1, wire.Hello{Token: a.token, Version: a.ver}.Marshal())
-		if err := ws.Write(ctx, websocket.MessageBinary, hello); err != nil {
+		if err := st.Send(hello); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := ws.Read(ctx); err != nil { // HelloAck
+		if _, err := st.Recv(); err != nil { // HelloAck
 			t.Fatal(err)
 		}
 	}
@@ -56,7 +66,7 @@ func TestVersionAPI(t *testing.T) {
 
 	var st NodeStatsView
 	c.do(http.MethodGet, "/api/nodes/stats?id="+newAgent.ID, nil, &st)
-	if st.AgentVersion != "2.0.3" || st.Link != "ws" {
+	if st.AgentVersion != "2.0.3" || st.Link != "grpc" {
 		t.Fatalf("stats version %q link %q", st.AgentVersion, st.Link)
 	}
 

@@ -5,8 +5,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/coder/websocket"
-
 	"golang.zx2c4.com/wireguard/src/core/grpclink"
 	"golang.zx2c4.com/wireguard/src/core/wire"
 	"golang.zx2c4.com/wireguard/src/master/store"
@@ -15,8 +13,7 @@ import (
 
 // agentLink is the transport half of a control session: it moves opaque
 // frames and nothing else. Everything above it (hello, config push, stats,
-// ping) is shared, so a node may arrive over WebSocket or gRPC and behave
-// identically.
+// ping) is shared, so the session loop never names a transport.
 type agentLink interface {
 	// kind reports the link type carried in presence frames.
 	kind() uint8
@@ -27,31 +24,6 @@ type agentLink interface {
 	// reject aborts the session after a protocol or auth failure.
 	reject(reason string)
 }
-
-type wsLink struct {
-	ws *websocket.Conn
-}
-
-func (l *wsLink) kind() uint8 { return wire.LinkWS }
-
-func (l *wsLink) read(ctx context.Context) ([]byte, error) {
-	typ, b, err := l.ws.Read(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if typ != websocket.MessageBinary {
-		return nil, errors.New("expected binary frame")
-	}
-	return b, nil
-}
-
-func (l *wsLink) write(ctx context.Context, b []byte) error {
-	return l.ws.Write(ctx, websocket.MessageBinary, b)
-}
-
-func (l *wsLink) close() { l.ws.Close(websocket.StatusNormalClosure, "") }
-
-func (l *wsLink) reject(reason string) { l.ws.Close(websocket.StatusPolicyViolation, reason) }
 
 type grpcLink struct {
 	st grpclink.Stream

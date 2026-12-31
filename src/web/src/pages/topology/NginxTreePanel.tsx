@@ -26,6 +26,8 @@ import type {
   NginxWS,
 } from "../../core/models";
 import { Hint } from "../../ui/Hint";
+import { showToast } from "../../ui/toastStore";
+import { copyText } from "../../utils/copyText";
 import { badServerName } from "../../core/serverName";
 import "./nginxTreePanel.css";
 
@@ -826,8 +828,10 @@ function CertApply({
                 <div className="nginx-cert-group-row">
                   <span className="nginx-cert-cname">
                     <span className="nginx-cert-cname-owner">{g.cname}</span>
+                    <CopyButton value={g.cname} />
                     <span className="nginx-cert-cname-kind">CNAME</span>
                     <span className="nginx-cert-cname-owner">{g.cnameTarget}</span>
+                    <CopyButton value={g.cnameTarget} />
                   </span>
                 </div>
               ) : null}
@@ -1840,6 +1844,24 @@ function StatusBadge({ mother }: { mother: NginxNode }) {
   }
   if (st.running) return <span className="nginx-badge is-ok">{st.version ? `v${st.version}` : "运行中"}</span>;
   return <span className="nginx-badge is-idle">未运行</span>;
+}
+
+// CopyButton puts one DNS value on the clipboard, so the record can be pasted
+// into the DNS console without selecting monospace text by hand.
+function CopyButton({ value }: { value: string }) {
+  return (
+    <button
+      type="button"
+      className="nginx-cert-copy"
+      aria-label={`复制 ${value}`}
+      onClick={async () => {
+        const ok = await copyText(value);
+        showToast(ok ? "已复制" : "复制失败", ok ? "success" : "error", 2000);
+      }}
+    >
+      复制
+    </button>
+  );
 }
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -18,7 +19,7 @@ import (
 )
 
 // newMasterForAgent starts a real Master on a real port with h2c, so the same
-// endpoint answers both the gRPC stream and the WebSocket upgrade.
+// endpoint answers both the gRPC control stream and the REST API.
 func newMasterForAgent(t *testing.T) (*api.Server, string) {
 	t.Helper()
 	s, err := api.NewServer(config.MasterConfig{AdminPassword: "pw", DataDir: t.TempDir(), DisableGeoIPOnline: true})
@@ -37,34 +38,48 @@ func newMasterForAgent(t *testing.T) (*api.Server, string) {
 	return s, lis.Addr().String()
 }
 
-// Both transports must complete Hello/HelloAck against one Master; gRPC is the
-// default one, the WebSocket stays as fallback.
-func TestHandshakeBothTransports(t *testing.T) {
+func TestHandshakeOverGRPC(t *testing.T) {
 	s, addr := newMasterForAgent(t)
 	node, err := s.Store().Enroll("card", core.RoleClient, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := NewWsClientForTest(&config.AgentBootstrap{MasterURL: "http://" + addr, Key: node.Token})
+	c := NewControlClientForTest(&config.AgentBootstrap{MasterURL: "http://" + addr, Key: node.Token})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	for _, transport := range []string{"grpc", "ws"} {
-		id, err := c.HandshakeForTest(ctx, transport)
-		if err != nil {
-			t.Fatalf("%s handshake: %v", transport, err)
-		}
-		if id != node.ID {
-			t.Fatalf("%s handshake node %q, want %q", transport, id, node.ID)
-		}
+	id, err := c.HandshakeForTest(ctx)
+	if err != nil {
+		t.Fatalf("grpc handshake: %v", err)
+	}
+	if id != node.ID {
+		t.Fatalf("handshake node %q, want %q", id, node.ID)
 	}
 }
 
 func TestHandshakeRejectsBadTokenOverGRPC(t *testing.T) {
 	_, addr := newMasterForAgent(t)
-	c := NewWsClientForTest(&config.AgentBootstrap{MasterURL: "http://" + addr, Key: "not-a-token"})
+	c := NewControlClientForTest(&config.AgentBootstrap{MasterURL: "http://" + addr, Key: "not-a-token"})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if id, err := c.HandshakeForTest(ctx, "grpc"); err == nil {
+	if id, err := c.HandshakeForTest(ctx); err == nil {
 		t.Fatalf("bad token accepted for node %q", id)
+	}
+}
+
+// A Master that cannot serve HTTP/2 never completes the gRPC handshake: the
+// client must report "not connected" so ConfigLoop drops to HTTP polling
+// instead of spinning on a stream that will never open.
+func TestControlClientUnreachableMasterFallsBack(t *testing.T) {
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer old.Close()
+
+	c := NewControlClientForTest(&config.AgentBootstrap{MasterURL: old.URL, Key: "tok"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	connected, err := c.Run(ctx)
+	if connected || err == nil {
+		t.Fatalf("connected=%v err=%v; want handshake failure", connected, err)
 	}
 }

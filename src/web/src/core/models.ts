@@ -80,7 +80,7 @@ export type IpTraffic = {
 };
 
 /** Master control link: grpc / ws = long connection, http = legacy polling. */
-export type LinkKind = "grpc" | "ws" | "http" | "offline";
+export type LinkKind = "grpc" | "http" | "offline";
 
 export type NodeStats = {
   nodeId: string;

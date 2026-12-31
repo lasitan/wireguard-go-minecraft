@@ -181,24 +181,25 @@ func (s *Server) handleNodeStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, v)
 }
 
-// nodeLink reports how a node currently talks to Master.
+// nodeLink reports how a node currently talks to Master. A node Master still
+// remembers but has no live stream for is polling HTTP, which the LastSeen
+// window below decides.
 func (s *Server) nodeLink(n *core.Node, now time.Time) (uint8, string) {
-	if ver, ok := s.hub.AgentVersion(n.ID); ok {
+	ver, known := s.hub.AgentVersion(n.ID)
+	if known {
 		if kind, connected := s.hub.LinkKind(n.ID); connected {
 			return kind, ver
 		}
-		return wire.LinkWS, ver
 	}
 	if !n.LastSeen.IsZero() && now.Sub(n.LastSeen) < httpOnlineWindow {
-		return wire.LinkHTTP, ""
+		return wire.LinkHTTP, ver
 	}
-	return wire.LinkOffline, ""
+	return wire.LinkOffline, ver
 }
 
 var linkNames = map[uint8]string{
 	wire.LinkOffline: "offline",
 	wire.LinkHTTP:    "http",
-	wire.LinkWS:      "ws",
 	wire.LinkGRPC:    "grpc",
 }
 

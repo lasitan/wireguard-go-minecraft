@@ -17,7 +17,7 @@ const lockWait = 10 * time.Second
 
 // LockAgentInstance makes sure only one agent process uses this config
 // directory (lc0 and wg0 sharing lasitan-cluster-agent.json would otherwise
-// kick each other's Master websocket forever).
+// kick each other off the Master control stream forever).
 func LockAgentInstance() (unlock func(), err error) {
 	f, err := openLockFile()
 	if err != nil {

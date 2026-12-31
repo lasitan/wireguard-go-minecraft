@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,19 +21,19 @@ import (
 )
 
 const (
-	wsDialTimeout      = 10 * time.Second
-	wsWriteTimeout     = 10 * time.Second
-	wsReadTimeout      = 45 * time.Second
-	wsDefaultStatsTick = 2 * time.Second
-	publicIPRefresh    = 30 * time.Minute
-	applyRetryMin      = 2 * time.Second
-	applyRetryMax      = 30 * time.Second
+	linkDialTimeout  = 10 * time.Second
+	linkWriteTimeout = 10 * time.Second
+	linkReadTimeout  = 45 * time.Second
+	defaultStatsTick = 2 * time.Second
+	publicIPRefresh  = 30 * time.Minute
+	applyRetryMin    = 2 * time.Second
+	applyRetryMax    = 30 * time.Second
 )
 
-// wsClient owns the Master control channel. It is transport-agnostic: run
-// prefers gRPC and falls back to the binary WebSocket, and everything below
-// the link works the same on both.
-type wsClient struct {
+// controlClient owns the Master control channel and runs it over gRPC. The
+// link is dialled, handshaked and dispensed with here; the HTTP poller in
+// ConfigLoop is the only fallback when Master cannot be reached at all.
+type controlClient struct {
 	boot    *config.AgentBootstrap
 	dev     *device.Device
 	counter *ipcounter.IPCounter
@@ -53,18 +52,7 @@ type wsClient struct {
 	pubV6 netip.Addr
 }
 
-func wsURL(masterURL string) string {
-	u := stringsTrimSlash(masterURL)
-	switch {
-	case strings.HasPrefix(u, "https://"):
-		u = "wss://" + strings.TrimPrefix(u, "https://")
-	case strings.HasPrefix(u, "http://"):
-		u = "ws://" + strings.TrimPrefix(u, "http://")
-	}
-	return u + "/api/agent/ws"
-}
-
-func (c *wsClient) publicIPs() (netip.Addr, netip.Addr) {
+func (c *controlClient) publicIPs() (netip.Addr, netip.Addr) {
 	c.ipMu.Lock()
 	defer c.ipMu.Unlock()
 	if c.ipAt.IsZero() || time.Since(c.ipAt) > publicIPRefresh {
@@ -74,47 +62,28 @@ func (c *wsClient) publicIPs() (netip.Addr, netip.Addr) {
 	return c.pubV4, c.pubV6
 }
 
-func (c *wsClient) write(ctx context.Context, l agentLink, t wire.MsgType, payload []byte) error {
+func (c *controlClient) write(ctx context.Context, l agentLink, t wire.MsgType, payload []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	wctx, cancel := context.WithTimeout(ctx, wsWriteTimeout)
+	wctx, cancel := context.WithTimeout(ctx, linkWriteTimeout)
 	defer cancel()
 	return l.write(wctx, wire.EncodeFrame(t, c.seq.Add(1), payload))
 }
 
-// run holds one control session. gRPC is the default transport; the WebSocket
-// is tried when it fails (pre-2.19 Master, or a proxy without HTTP/2 support).
-// connected reports whether a handshake succeeded, which callers use to choose
-// reconnect vs. HTTP fallback.
-func (c *wsClient) run(ctx context.Context) (connected bool, err error) {
-	transports := []struct {
-		name string
-		dial dialFunc
-	}{
-		{"grpc", c.dialGRPC},
-		{"ws", c.dialWS},
-	}
-	for _, t := range transports {
-		connected, err = c.session(ctx, t.name, t.dial)
-		if connected || ctx.Err() != nil {
-			return connected, err
-		}
-	}
-	return false, err
+// run holds one control session. connected reports whether the handshake
+// succeeded, which callers use to choose reconnect vs. HTTP fallback.
+func (c *controlClient) run(ctx context.Context) (connected bool, err error) {
+	return c.session(ctx)
 }
 
-// dialFunc opens one transport. Both implementations share the handshake and
-// the frame loop below.
-type dialFunc func(context.Context) (agentLink, error)
-
 // session runs the handshake and then the frame loop on one link.
-func (c *wsClient) session(ctx context.Context, transport string, dial dialFunc) (connected bool, err error) {
-	l, ack, err := c.handshake(ctx, dial)
+func (c *controlClient) session(ctx context.Context) (connected bool, err error) {
+	l, ack, err := c.handshake(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer l.close()
-	fmt.Fprintf(os.Stderr, "lasitan-cluster: master link up (%s, node %s)\n", transport, ack.NodeID)
+	fmt.Fprintf(os.Stderr, "lasitan-cluster: master link up (grpc, node %s)\n", ack.NodeID)
 	c.ap.resetSession()
 
 	sctx, scancel := context.WithCancel(ctx)
@@ -125,7 +94,7 @@ func (c *wsClient) session(ctx context.Context, transport string, dial dialFunc)
 	c.writeNginxStatus(sctx, l, probeNginxStatus())
 
 	for {
-		rctx, rcancel := context.WithTimeout(sctx, wsReadTimeout)
+		rctx, rcancel := context.WithTimeout(sctx, linkReadTimeout)
 		f, err := readWire(rctx, l)
 		rcancel()
 		if err != nil {
@@ -213,12 +182,13 @@ func (c *wsClient) session(ctx context.Context, transport string, dial dialFunc)
 	}
 }
 
-// handshake dials one transport and exchanges Hello / HelloAck. A returned
-// link is already authenticated and owned by the caller, who must close it.
-func (c *wsClient) handshake(ctx context.Context, dial dialFunc) (agentLink, wire.HelloAck, error) {
+// handshake opens the gRPC control stream and exchanges Hello / HelloAck. A
+// returned link is already authenticated and owned by the caller, who must
+// close it.
+func (c *controlClient) handshake(ctx context.Context) (agentLink, wire.HelloAck, error) {
 	var ack wire.HelloAck
 	v4, v6 := c.publicIPs()
-	l, err := dial(ctx)
+	l, err := c.dialGRPC(ctx)
 	if err != nil {
 		return nil, ack, err
 	}
@@ -227,7 +197,7 @@ func (c *wsClient) handshake(ctx context.Context, dial dialFunc) (agentLink, wir
 		l.close()
 		return nil, ack, err
 	}
-	hctx, hcancel := context.WithTimeout(ctx, wsDialTimeout)
+	hctx, hcancel := context.WithTimeout(ctx, linkDialTimeout)
 	f, err := readWire(hctx, l)
 	hcancel()
 	if err != nil {
@@ -257,14 +227,14 @@ func statsTick(a wire.HelloAck) time.Duration {
 	if a.StatsIntervalMs >= 500 {
 		return time.Duration(a.StatsIntervalMs) * time.Millisecond
 	}
-	return wsDefaultStatsTick
+	return defaultStatsTick
 }
 
 // retryApply keeps re-applying a pushed revision that failed (e.g. the OS
 // refused the new interface address) until it sticks, a newer revision
 // supersedes it, or the session ends. Master only pushes on change, so
 // without this the node would sit on its old address indefinitely.
-func (c *wsClient) retryApply(ctx context.Context, l agentLink, d *core.DesiredConfig) {
+func (c *controlClient) retryApply(ctx context.Context, l agentLink, d *core.DesiredConfig) {
 	rev := int64(d.Revision)
 	if c.retrying.Swap(rev) == rev {
 		return
@@ -303,7 +273,7 @@ func readWire(ctx context.Context, l agentLink) (wire.Frame, error) {
 
 // writeNginxStatus reports the managed nginx state; status is advisory so a
 // write failure only loses a UI refresh, never the tunnel.
-func (c *wsClient) writeNginxStatus(ctx context.Context, l agentLink, st core.NginxStatus) {
+func (c *controlClient) writeNginxStatus(ctx context.Context, l agentLink, st core.NginxStatus) {
 	if st.UpdatedAt.IsZero() {
 		st.UpdatedAt = time.Now().UTC()
 	}
@@ -314,7 +284,7 @@ func (c *wsClient) writeNginxStatus(ctx context.Context, l agentLink, st core.Ng
 	_ = c.write(ctx, l, wire.TypeNginxStatus, b)
 }
 
-func (c *wsClient) statsLoop(ctx context.Context, l agentLink, every time.Duration) {
+func (c *controlClient) statsLoop(ctx context.Context, l agentLink, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -332,7 +302,7 @@ func (c *wsClient) statsLoop(ctx context.Context, l agentLink, every time.Durati
 	}
 }
 
-func (c *wsClient) collect() wire.Stats {
+func (c *controlClient) collect() wire.Stats {
 	rx, tx, ips := c.counter.Snapshot()
 	st := wire.Stats{UnixMilli: time.Now().UnixMilli(), RxBytes: rx, TxBytes: tx}
 	for _, p := range c.dev.PeerStats() {

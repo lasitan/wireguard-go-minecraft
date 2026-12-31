@@ -116,9 +116,9 @@
   载荷复用既有 `wire.EncodeFrame` 帧，**不引入 protoc / codegen**；消息体是 `wrapperspb.BytesValue`
 - 端口复用：母卡 `api.grpcMux` 判断 `ProtoMajor==2 && Content-Type: application/grpc`，
   明文用 `h2c` 包装、TLS 用 ALPN，gRPC 与 REST/UI 共用同一个 `listen`，不需要新端口与防火墙规则
-- 会话层抽离：`hub.agentLink`（`wsLink` / `grpcLink`）与 `agent.agentLink`（`wsAgentLink` / `grpcAgentLink`），
-  `hub.serve` 与 `wsClient.session` 只认接口，gRPC 与 WS 走同一条代码路径
-- 顺序：`ConfigLoop` 每轮 gRPC → WS → HTTP 轮询（1 分钟窗口）→ 指数退避；老母卡无该服务时自动降级 WS
+- 会话层抽离：`hub.agentLink`（`grpcLink`）与 `agent.agentLink`（`grpcAgentLink`），
+  `hub.serve` 与 `controlClient.session` 只认接口；v2.31.0 起 WS 已整体删除，控制通道只走 gRPC
+- 顺序：`ConfigLoop` 每轮 gRPC → HTTP 轮询（1 分钟窗口）→ 指数退避
 - 观测：`wire.LinkGRPC = 3`，presence 帧与 `/api/nodes/stats` 的 `link` 显示 `grpc`，面板徽标/概览也随之更新
 - 细节与验证命令见 `docs/transport.md`
 

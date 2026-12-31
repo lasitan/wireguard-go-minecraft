@@ -2,18 +2,15 @@ package agent
 
 import (
 	"context"
-	"errors"
 
-	"github.com/coder/websocket"
 	"google.golang.org/grpc"
 
 	"golang.zx2c4.com/wireguard/src/core/grpclink"
-	"golang.zx2c4.com/wireguard/src/core/wire"
 )
 
 // agentLink is the transport half of the Master control channel: opaque wire
-// frames in and out. gRPC and WebSocket both implement it, so the session loop
-// stays identical whichever one is live.
+// frames in and out. The channel is gRPC only, but the session loop stays
+// written against this interface so it never names a transport.
 type agentLink interface {
 	read(ctx context.Context) ([]byte, error)
 	write(ctx context.Context, b []byte) error
@@ -22,7 +19,7 @@ type agentLink interface {
 
 // dialGRPC opens the control stream. Master serves it on the same host:port as
 // the REST API, so no extra port needs to be reachable from the card.
-func (c *wsClient) dialGRPC(ctx context.Context) (agentLink, error) {
+func (c *controlClient) dialGRPC(ctx context.Context) (agentLink, error) {
 	addr, secure, err := grpclink.Target(c.boot.MasterURL)
 	if err != nil {
 		return nil, err
@@ -38,40 +35,6 @@ func (c *wsClient) dialGRPC(ctx context.Context) (agentLink, error) {
 	}
 	return &grpcAgentLink{cc: cc, st: st}, nil
 }
-
-// dialWS opens the WebSocket control channel, kept as the fallback for Masters
-// older than 2.19 and for proxies that refuse HTTP/2.
-func (c *wsClient) dialWS(ctx context.Context) (agentLink, error) {
-	dctx, cancel := context.WithTimeout(ctx, wsDialTimeout)
-	defer cancel()
-	ws, _, err := websocket.Dial(dctx, wsURL(c.boot.MasterURL), nil)
-	if err != nil {
-		return nil, err
-	}
-	ws.SetReadLimit(wire.MaxFrameBytes)
-	return &wsAgentLink{ws: ws}, nil
-}
-
-type wsAgentLink struct {
-	ws *websocket.Conn
-}
-
-func (l *wsAgentLink) read(ctx context.Context) ([]byte, error) {
-	typ, b, err := l.ws.Read(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if typ != websocket.MessageBinary {
-		return nil, errors.New("non-binary frame")
-	}
-	return b, nil
-}
-
-func (l *wsAgentLink) write(ctx context.Context, b []byte) error {
-	return l.ws.Write(ctx, websocket.MessageBinary, b)
-}
-
-func (l *wsAgentLink) close() { l.ws.CloseNow() }
 
 type grpcAgentLink struct {
 	cc *grpc.ClientConn

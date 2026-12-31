@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"net"
-	"net/http"
 	"net/netip"
 	"os"
 	"sync"
@@ -16,8 +15,6 @@ import (
 	"golang.zx2c4.com/wireguard/src/master/stats"
 	"golang.zx2c4.com/wireguard/src/master/store"
 	"golang.zx2c4.com/wireguard/src/utils/netaddr"
-
-	"github.com/coder/websocket"
 
 	"golang.zx2c4.com/wireguard/src/core"
 	"golang.zx2c4.com/wireguard/src/core/wire"
@@ -34,7 +31,7 @@ const (
 	hubStatsIntervalMs = 2000
 )
 
-// Hub holds one long-lived WebSocket per agent. Connections are spread over
+// Hub holds one long-lived control stream per agent. Connections are spread over
 // shards so registration and broadcast do not contend on a single lock.
 type Hub struct {
 	store  *store.Store
@@ -157,8 +154,7 @@ func (h *Hub) AgentVersion(nodeID string) (string, bool) {
 	return c.version, true
 }
 
-// LinkKind reports the transport a connected agent is using (wire.LinkWS or
-// wire.LinkGRPC) so presence frames can show it.
+// LinkKind reports the transport a connected agent is using so presence frames\r\n// can show it. The control channel is gRPC, so this is wire.LinkGRPC in\r\n// practice; the call stays because presence carries a numeric kind.
 func (h *Hub) LinkKind(nodeID string) (uint8, bool) {
 	s := h.shard(nodeID)
 	s.mu.RLock()
@@ -288,18 +284,6 @@ func (c *agentConn) enqueue(b []byte) {
 	default:
 		c.cancel()
 	}
-}
-
-// ServeWS upgrades an agent to the binary long connection. gRPC agents arrive
-// through GRPCHandler instead and share everything below this point.
-func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
-	if err != nil {
-		return
-	}
-	ws.SetReadLimit(wire.MaxFrameBytes)
-	defer ws.CloseNow()
-	h.serve(&wsLink{ws: ws}, r.RemoteAddr)
 }
 
 func (h *Hub) readHello(ctx context.Context, link agentLink) (core.Node, wire.Hello, error) {

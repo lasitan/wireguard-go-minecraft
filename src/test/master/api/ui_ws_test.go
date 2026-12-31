@@ -95,7 +95,7 @@ func TestUIWebSocketPushes(t *testing.T) {
 			}
 		case wire.TypeUIPresence:
 			var p wire.Presence
-			if err := p.Unmarshal(f.Payload); err != nil || len(p.Nodes) != 1 || p.Nodes[0].NodeID != node.ID || p.Nodes[0].Link == wire.LinkWS {
+			if err := p.Unmarshal(f.Payload); err != nil || len(p.Nodes) != 1 || p.Nodes[0].NodeID != node.ID || p.Nodes[0].Link != wire.LinkHTTP {
 				t.Fatalf("presence: %+v %v", p, err)
 			}
 		}
@@ -109,7 +109,7 @@ func TestUIWebSocketPushes(t *testing.T) {
 		NodeID string `json:"nodeId"`
 		Link   string `json:"link"`
 	}
-	if err := json.Unmarshal(f.Payload, &st); err != nil || st.NodeID != node.ID || st.Link == "ws" {
+	if err := json.Unmarshal(f.Payload, &st); err != nil || st.NodeID != node.ID || st.Link != "http" {
 		t.Fatalf("node stats: %+v %v", st, err)
 	}
 

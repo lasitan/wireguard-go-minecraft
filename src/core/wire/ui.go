@@ -105,7 +105,6 @@ func (s *UITrafficSub) Unmarshal(b []byte) error {
 const (
 	LinkOffline uint8 = 0
 	LinkHTTP    uint8 = 1
-	LinkWS      uint8 = 2
 	LinkGRPC    uint8 = 3
 )
 

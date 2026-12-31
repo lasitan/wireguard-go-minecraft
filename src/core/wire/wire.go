@@ -1,5 +1,5 @@
 // Package wire defines the binary frame protocol spoken over the Agent<->Master
-// WebSocket. Frame layout: [u8 type][u32 seq][payload], all integers big-endian.
+// control stream. Frame layout: [u8 type][u32 seq][payload], all integers big-endian.
 // Hot-path messages (Stats, Ping) use fixed-width binary encoding; rare
 // messages (ConfigPush) carry a JSON payload inside the binary envelope.
 package wire

@@ -10,7 +10,6 @@ import (
 	"golang.zx2c4.com/wireguard/src/master/store"
 	"golang.zx2c4.com/wireguard/src/master/storetest"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -53,9 +52,7 @@ func newAPIFixture(t *testing.T) (*Server, *apiClient) {
 	}
 	t.Cleanup(func() { s.Store().Close() })
 	storetest.SetSettings(t, s.Store(), "10.10.0.0/24")
-	srv := httptest.NewServer(s.Handler())
-	t.Cleanup(srv.Close)
-	c := &apiClient{t: t, base: srv.URL}
+	c := &apiClient{t: t, base: serveH2C(t, s)}
 	var login struct{ Token string }
 	if c.do(http.MethodPost, "/api/login", map[string]string{"password": "pw"}, &login) != 200 {
 		t.Fatal("login failed")

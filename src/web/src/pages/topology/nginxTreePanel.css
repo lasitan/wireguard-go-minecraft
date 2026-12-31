@@ -758,6 +758,26 @@
   font-weight: 590;
   color: var(--muted);
 }
+.nginx-cert-copy {
+  flex: none;
+  padding: 0 6px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--muted);
+  font: inherit;
+  font-size: 10px;
+  line-height: 16px;
+  cursor: pointer;
+  transition: transform 120ms ease-out, color 120ms ease-out;
+}
+.nginx-cert-copy:hover {
+  color: var(--text);
+}
+.nginx-cert-copy:active {
+  transform: scale(0.94);
+}
 /* 内置 DNS 的运行状态一行：徽标 + 实际监听地址 + NS + 记录数 */
 .nginx-dns-status {
   display: flex;

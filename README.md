@@ -48,7 +48,7 @@ src/
   core/        mesh 模型、配置、协议、版本
   wireguard/   WireGuard 用户态核心（device / conn / tun / ipc）
   tunnel/      数据面：配置、NAT、端口转发
-  agent/       Agent 轮询 / WebSocket
+  agent/       Agent 轮询 / gRPC 控制通道
   master/      控制面：store、stats、hub、api、嵌入 UI
   update/      GitHub Releases 自升级
   commands/    keygen、角色锁

@@ -1,9 +1,8 @@
 // Package grpclink carries the cluster control channel over gRPC.
 //
-// The payload is the very same binary frame the WebSocket transport uses
-// (wire.EncodeFrame), sent as an opaque bytes message. That keeps one codec,
-// one message set and one dispatch loop for both transports, so a node can
-// switch transport mid-flight without the Master noticing any difference.
+// The payload is the wire frame (wire.EncodeFrame) sent as an opaque bytes
+// message. One codec and one message set serve the whole control channel, so
+// the session loop above never learns that gRPC is underneath.
 //
 // No protoc is involved: the service descriptor is written by hand and the
 // message type is google.protobuf.BytesValue, which already implements
@@ -139,7 +138,7 @@ func NewServer(h Handler, opts ...grpc.ServerOption) *grpc.Server {
 }
 
 // Dial connects to target ("host:port"). secure selects TLS with the system
-// root set, which is the same trust model the wss:// transport uses.
+// root set, which is the same trust model the REST API uses.
 func Dial(target string, secure bool) (*grpc.ClientConn, error) {
 	creds := insecure.NewCredentials()
 	if secure {

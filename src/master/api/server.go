@@ -162,7 +162,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/agent/enroll", s.handleAgentEnroll)
 	mux.HandleFunc("/api/agent/config", s.handleAgentConfig)
 	mux.HandleFunc("/api/agent/whoami", s.handleAgentWhoami)
-	mux.HandleFunc("/api/agent/ws", s.hub.ServeWS)
 	mux.HandleFunc("/api/agent/update/pkg", s.handleAgentUpdatePkg)
 	mux.HandleFunc("/api/ui/ws", s.ui.serveWS)
 	mux.HandleFunc("/api/meta", s.handleMeta)

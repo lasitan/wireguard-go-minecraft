@@ -42,29 +42,20 @@ func (a *Applier) Revision() int {
 	return a.revision()
 }
 
-func WsURL(masterURL string) string {
-	return wsURL(masterURL)
+type ControlClient = controlClient
+
+func NewControlClientForTest(boot *config.AgentBootstrap) *ControlClient {
+	return &controlClient{boot: boot}
 }
 
-type WsClient = wsClient
-
-func NewWsClientForTest(boot *config.AgentBootstrap) *WsClient {
-	return &wsClient{boot: boot}
-}
-
-func (c *WsClient) Run(ctx context.Context) (connected bool, err error) {
+func (c *ControlClient) Run(ctx context.Context) (connected bool, err error) {
 	return c.run(ctx)
 }
 
-// HandshakeForTest authenticates over one named transport ("grpc" or "ws")
-// without entering the session loop, so tests can assert both work against a
-// live Master and that gRPC is tried first.
-func (c *WsClient) HandshakeForTest(ctx context.Context, transport string) (string, error) {
-	dial := c.dialGRPC
-	if transport == "ws" {
-		dial = c.dialWS
-	}
-	l, ack, err := c.handshake(ctx, dial)
+// HandshakeForTest authenticates without entering the session loop, so tests
+// can assert the gRPC handshake against a live Master.
+func (c *ControlClient) HandshakeForTest(ctx context.Context) (string, error) {
+	l, ack, err := c.handshake(ctx)
 	if err != nil {
 		return "", err
 	}

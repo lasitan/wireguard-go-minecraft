@@ -3,16 +3,16 @@ package hub_test
 import (
 	"context"
 	"errors"
-	"github.com/coder/websocket"
+	"testing"
+	"time"
+
 	"golang.zx2c4.com/wireguard/src/core"
 	"golang.zx2c4.com/wireguard/src/core/wire"
 	. "golang.zx2c4.com/wireguard/src/master/hub"
-	"testing"
-	"time"
 )
 
 func TestRequestUpdateRoundTrip(t *testing.T) {
-	st, hub, srv := newHubFixture(t)
+	st, hub, addr := newHubFixture(t)
 	node, err := st.Enroll("a", core.RoleClient, "", 0)
 	if err != nil {
 		t.Fatal(err)
@@ -23,19 +23,19 @@ func TestRequestUpdateRoundTrip(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	ws, err := dialAgent(ctx, srv, node.Token)
+	a, err := dialAgent(ctx, addr, node.Token)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ws.CloseNow()
-	if f, err := readFrame(ctx, ws); err != nil || f.Type != wire.TypeHelloAck {
+	defer a.close()
+	if f, err := readFrame(ctx, a); err != nil || f.Type != wire.TypeHelloAck {
 		t.Fatalf("want HelloAck, got %v %v", f.Type, err)
 	}
 
 	// Fake agent: answer the update command with an ack.
 	go func() {
 		for {
-			f, err := readNonPing(ctx, ws)
+			f, err := readNonPing(ctx, a)
 			if err != nil {
 				return
 			}
@@ -51,7 +51,7 @@ func TestRequestUpdateRoundTrip(t *testing.T) {
 			if cmd.Proxy != "" {
 				ack.Message += " via " + cmd.Proxy + " " + string(cmd.Release)
 			}
-			_ = ws.Write(ctx, websocket.MessageBinary, wire.EncodeFrame(wire.TypeUpdateAck, 9, ack.Marshal()))
+			_ = a.send(ctx, wire.TypeUpdateAck, 9, ack.Marshal())
 		}
 	}()
 
