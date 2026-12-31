@@ -271,6 +271,12 @@ func challengeSlot(ctx context.Context, identifier, zone string) (string, bool, 
 	return challengeSlotWith(ctx, identifier, zone, lookupCNAME)
 }
 
+// challengeSlotWith only accepts the per-domain name <domain>.<zone>. A CNAME
+// aimed at the zone apex is refused on purpose: the apex is one name shared by
+// every domain, so all their challenge values would pile up in one answer, which
+// grows past a UDP reply and slows every validation down. One name per domain
+// keeps the answers one or two records each and lets many domains validate at
+// the same time.
 func challengeSlotWith(ctx context.Context, identifier, zone string, lookup func(context.Context, string) (string, error)) (string, bool, error) {
 	d := baseDomain(identifier)
 	zone = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(zone)), ".")
@@ -278,15 +284,13 @@ func challengeSlotWith(ctx context.Context, identifier, zone string, lookup func
 		return "", false, errors.New("dns challenge needs a domain and a delegation zone")
 	}
 	q := "_acme-challenge." + d
+	own := d + "." + zone
 	if cname, ok := cnameTargetWith(ctx, q, lookup); ok {
-		// A CNAME straight at the delegation zone is the shortest form an
-		// operator can write, and it works: the CA then reads the TXT at the zone
-		// apex, where every domain's values can sit side by side.
 		if cname == zone {
-			return zone, true, nil
+			return "", false, fmt.Errorf("%s 指向了委派区本身，请改为 %s", q, own)
 		}
 		if !strings.HasSuffix(cname, "."+zone) {
-			return "", false, fmt.Errorf("%s delegates to %s, outside %s; point it at %s or at the zone itself", q, cname, zone, d+"."+zone)
+			return "", false, fmt.Errorf("%s delegates to %s, outside %s; point it at %s", q, cname, zone, own)
 		}
 		return cname, true, nil
 	}

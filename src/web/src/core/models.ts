@@ -451,6 +451,10 @@ export type NginxCertGroup = {
   base: string;
   domains: string[];
   sites: NginxCertSiteRef[];
+  /** Record the domain's _acme-challenge must point at, when DNS-01 is on. */
+  cname?: string;
+  /** Target of that CNAME: this domain's own name inside the delegation zone. */
+  cnameTarget?: string;
 };
 
 export type NginxCertSiteRef = {

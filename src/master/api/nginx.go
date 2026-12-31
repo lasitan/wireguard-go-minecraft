@@ -52,6 +52,12 @@ type nginxCertGroup struct {
 	Base    string             `json:"base"`
 	Domains []string           `json:"domains"`
 	Sites   []nginxCertSiteRef `json:"sites"`
+	// CNAME and CNAMETarget are the record the operator has to publish for this
+	// row: the domain's _acme-challenge pointing at the name reserved for it in
+	// the delegation zone. Every domain gets its own name, so the panel shows the
+	// exact target instead of letting all rows aim at the zone apex.
+	CNAME       string `json:"cname,omitempty"`
+	CNAMETarget string `json:"cnameTarget,omitempty"`
 }
 
 // nginxCertSiteRef points at one site that has to serve the group's
@@ -116,14 +122,15 @@ func (s *Server) nginxView() (nginxView, error) {
 	if certs != nil {
 		out.Certs = certs
 	}
-	out.CertGroups = certGroups(m.Nodes, out.Acme.Wildcard, out.Nodes)
+	out.CertGroups = certGroups(m.Nodes, out.Acme.Wildcard, out.Nodes, out.Acme)
 	return out, nil
 }
 
 // certGroups folds every enabled site of every managed card into one row per
 // registrable domain. Sites whose server_name is not a public domain (an IP, a
-// bare hostname) are skipped: no ACME order can cover them.
-func certGroups(nodes []core.Node, wildcard bool, views []nginxNodeView) []nginxCertGroup {
+// bare hostname) are skipped: no ACME order can cover them. Each row also carries
+// the CNAME its domain needs when the policy validates through DNS.
+func certGroups(nodes []core.Node, wildcard bool, views []nginxNodeView, acme core.NginxAcme) []nginxCertGroup {
 	names := map[string]string{}
 	for _, v := range views {
 		names[v.ID] = v.Name
@@ -167,7 +174,17 @@ func certGroups(nodes []core.Node, wildcard bool, views []nginxNodeView) []nginx
 	sort.Strings(order)
 	out := make([]nginxCertGroup, 0, len(order))
 	for _, base := range order {
-		out = append(out, *groups[base])
+		g := *groups[base]
+		// The panel prints this pair verbatim, so a domain always delegates to a
+		// name of its own inside the zone rather than to the zone apex, where
+		// every domain's values would pile up on one name.
+		if acme.UsesDNS() {
+			if target := acme.DelegationName(base); target != "" {
+				g.CNAME = "_acme-challenge." + base
+				g.CNAMETarget = target
+			}
+		}
+		out = append(out, g)
 	}
 	return out
 }

@@ -739,11 +739,24 @@
 .nginx-cert-cname {
   flex: 1;
   min-width: 0;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   color: var(--muted);
   word-break: break-all;
   user-select: text;
+}
+/* 记录名与目标等宽，中间的 CNAME 只标类型 */
+.nginx-cert-cname-owner {
+  color: var(--text);
+}
+.nginx-cert-cname-kind {
+  font-size: 10px;
+  font-weight: 590;
+  color: var(--muted);
 }
 /* 内置 DNS 的运行状态一行：徽标 + 实际监听地址 + NS + 记录数 */
 .nginx-dns-status {

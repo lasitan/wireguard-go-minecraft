@@ -822,10 +822,12 @@ function CertApply({
               <div className="nginx-cert-group-row">
                 <span className="nginx-cert-group-domains">{g.domains.join(" ")}</span>
               </div>
-              {acme.challenge === "dns" && acme.dnsZone ? (
+              {g.cname && g.cnameTarget ? (
                 <div className="nginx-cert-group-row">
                   <span className="nginx-cert-cname">
-                    {`_acme-challenge.${g.base} CNAME ${g.base}.${acme.dnsZone.replace(/\.$/, "").toLowerCase()}`}
+                    <span className="nginx-cert-cname-owner">{g.cname}</span>
+                    <span className="nginx-cert-cname-kind">CNAME</span>
+                    <span className="nginx-cert-cname-owner">{g.cnameTarget}</span>
                   </span>
                 </div>
               ) : null}
