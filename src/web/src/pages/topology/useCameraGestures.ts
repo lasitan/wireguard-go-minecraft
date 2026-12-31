@@ -19,8 +19,16 @@ type Pinch = { dist: number; midX: number; midY: number };
 /**
  * Background pan (drag empty canvas), wheel zoom and two-finger pinch zoom on
  * the mesh SVG. Agent/hub pointer events stopPropagation so they don't start a pan.
+ *
+ * `surface` re-runs the binding when the element under the ref is replaced. The
+ * nginx surface takes over the whole viewport and the panel therefore unmounts the
+ * mesh SVG; the element that comes back on close is a different node, and
+ * listeners on the old one moved nothing.
  */
-export function useCameraGestures(svgRef: RefObject<SVGSVGElement | null>) {
+export function useCameraGestures(
+  svgRef: RefObject<SVGSVGElement | null>,
+  surface?: unknown,
+) {
   useEffect(() => {
     const svg = svgRef.current;
     if (!svg) return;
@@ -151,5 +159,5 @@ export function useCameraGestures(svgRef: RefObject<SVGSVGElement | null>) {
       svg.removeEventListener("pointercancel", endPan);
       svg.removeEventListener("wheel", onWheel);
     };
-  }, [svgRef]);
+  }, [svgRef, surface]);
 }

@@ -24,7 +24,10 @@ import "./magnet.css";
 
 export function TopologyPage() {
   const svgRef = useRef<SVGSVGElement>(null);
-  useCameraGestures(svgRef);
+  // The nginx surface replaces the whole stage, so the mesh SVG is a fresh element
+  // once it closes; binding the gestures to nginxOpen re-attaches to that element
+  // instead of leaving the listeners on the one that was unmounted.
+  useCameraGestures(svgRef, state.nginxOpen);
   const chrome = useRef<ReactElement | null>(null);
   const freezeChrome = !!state.draggingId || !!state.draggingZone || isCameraAnimating();
   if (!freezeChrome || !chrome.current) {
