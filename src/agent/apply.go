@@ -41,7 +41,7 @@ type applier struct {
 	nginx *nginxManager // managed reverse proxy on mother cards
 }
 
-func newApplier(dev *device.Device, logger *device.Logger, iface string, fwdPtr **portfwd.PortForwardManager, fwdMu *sync.Mutex, masterURL, masterKey string) *applier {
+func newApplier(dev *device.Device, logger *device.Logger, iface string, fwdPtr **portfwd.PortForwardManager, fwdMu *sync.Mutex, masterURL string, masterKey func() string) *applier {
 	host := ""
 	if u, err := url.Parse(masterURL); err == nil {
 		host = u.Hostname()

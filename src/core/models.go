@@ -228,6 +228,13 @@ type NginxCertReport struct {
 	KeyPEM   string    `json:"keyPem,omitempty"`
 	NotAfter time.Time `json:"notAfter,omitempty"`
 	Error    string    `json:"error,omitempty"`
+	// Issuer names the CA that signed the file, so the panel can show which
+	// authority browsers will trust. Empty on a self-signed file.
+	Issuer string `json:"issuer,omitempty"`
+	// SelfSigned marks the placeholder a card writes when no CA has signed yet:
+	// the site serves TLS but every browser warns, which is the difference the
+	// panel has to make obvious.
+	SelfSigned bool `json:"selfSigned,omitempty"`
 }
 
 func EmptyMesh() Mesh {

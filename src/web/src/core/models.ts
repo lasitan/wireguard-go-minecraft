@@ -428,6 +428,10 @@ export type NginxCertReport = {
   domains: string[];
   notAfter?: string;
   error?: string;
+  /** CA that signed the file; empty on a self-signed placeholder. */
+  issuer?: string;
+  /** True while the card is serving its own placeholder, so browsers warn. */
+  selfSigned?: boolean;
 };
 
 export type NginxNode = {

@@ -38,12 +38,18 @@ type nginxManager struct {
 	// upstream, bad regex). The rest of the config stays live.
 	siteError string
 	// masterURL / masterKey let ACME publish its validation TXT to Master when
-	// the delegation zone is served by Master's built-in DNS.
+	// the delegation zone is served by Master's built-in DNS. masterKey is read
+	// through a getter because the process starts with the enroll token and only
+	// learns its node token once enrollment finishes; a card that captured the
+	// enroll token here would publish TXT as a stranger and get 401 from Master.
 	masterURL string
-	masterKey string
+	masterKey func() string
 }
 
-func newNginxManager(masterURL, masterKey string) *nginxManager {
+func newNginxManager(masterURL string, masterKey func() string) *nginxManager {
+	if masterKey == nil {
+		masterKey = func() string { return "" }
+	}
 	return &nginxManager{masterURL: masterURL, masterKey: masterKey}
 }
 
@@ -133,7 +139,7 @@ func (m *nginxManager) reconcile(d *core.DesiredNginx) error {
 	var certs []core.NginxCertReport
 	certChanged := false
 	if len(d.AcmeDomains) > 0 {
-		certs, certChanged = newAcmeIssuer(d.Acme, m.masterURL, m.masterKey).ensure(d.AcmeDomains, d.Acme != nil && d.Acme.Enabled)
+		certs, certChanged = newAcmeIssuer(d.Acme, m.masterURL, m.masterKey()).ensure(d.AcmeDomains, d.Acme != nil && d.Acme.Enabled)
 	}
 	if !installed {
 		if err := installNginx(); err != nil {

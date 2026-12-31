@@ -13,7 +13,7 @@ import (
 type Applier = applier
 
 func NewApplier(dev *device.Device, logger *device.Logger, iface string, fwdPtr **portfwd.PortForwardManager, fwdMu *sync.Mutex, masterURL, masterKey string) *Applier {
-	return newApplier(dev, logger, iface, fwdPtr, fwdMu, masterURL, masterKey)
+	return newApplier(dev, logger, iface, fwdPtr, fwdMu, masterURL, func() string { return masterKey })
 }
 
 func (a *Applier) ResolveRelay(d *core.DesiredConfig) *core.DesiredConfig {

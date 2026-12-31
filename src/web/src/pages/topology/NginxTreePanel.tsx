@@ -751,17 +751,24 @@ function TreeView({
 
 /* —— 证书：按根域名申请与部署 ————————————————————— */
 
-/** Best report for one group: an error wins, otherwise the earliest expiry. */
+/** Best report for one group: a CA-signed certificate wins over the card's own
+ *  placeholder, and a row with neither still comes back so its error is shown. */
 function groupReport(g: NginxCertGroup, nodes: NginxNode[]): NginxCertReport | null {
   let best: NginxCertReport | null = null;
+  let placeholder: NginxCertReport | null = null;
   for (const ref of g.sites) {
     const list = nodes.find((m) => m.id === ref.nodeId)?.status?.certs ?? [];
     const rep = list.find((r) => (r.domains?.[0] || "").toLowerCase() === g.base);
     if (!rep) continue;
-    if (rep.error) return rep;
-    if (!best || (rep.notAfter || "") < (best.notAfter || "")) best = rep;
+    if (!rep.selfSigned && rep.notAfter) {
+      // The earliest expiry among trusted certificates is the one that needs
+      // attention first.
+      if (!best || (rep.notAfter || "") < (best.notAfter || "")) best = rep;
+      continue;
+    }
+    if (!placeholder) placeholder = rep;
   }
-  return best;
+  return best ?? placeholder;
 }
 
 function CertApply({
@@ -802,15 +809,17 @@ function CertApply({
           const rep = groupReport(g, nodes);
           const notAfter = rep?.notAfter;
           const days = notAfter ? Math.round((new Date(notAfter).getTime() - Date.now()) / 86400000) : null;
-          const state = rep?.error ? "is-error" : notAfter ? "is-ok" : "is-idle";
-          const label = rep?.error ? "失败" : notAfter ? "已签发" : "未申请";
+          const selfSigned = !!rep?.selfSigned;
+          const trusted = !!notAfter && !selfSigned;
+          const state = trusted ? "is-ok" : selfSigned ? "is-idle" : rep?.error ? "is-error" : "is-idle";
+          const label = trusted ? rep?.issuer || "可信" : selfSigned ? "自签" : rep?.error ? "失败" : "未申请";
           return (
             <li className="nginx-cert-group" key={g.base}>
               <div className="nginx-cert-group-row">
                 <span className="nginx-cert-group-name">{g.base}</span>
                 <span className={`nginx-badge ${state}`}>{label}</span>
                 <span className="nginx-row-meta">
-                  {notAfter ? `${notAfter.slice(0, 10)} 到期 · ${days} 天` : "无证书"}
+                  {trusted ? `${notAfter.slice(0, 10)} 到期 · ${days} 天` : ""}
                 </span>
                 <button
                   type="button"
@@ -1174,8 +1183,12 @@ function SiteEditor({
             </Field>
           )}
           {auto && report?.error ? <p className="nginx-error">{report.error}</p> : null}
-          {auto && report && !report.error && report.notAfter ? (
-            <p className="nginx-hint">证书 {report.notAfter.slice(0, 10)} 到期</p>
+          {auto && report?.selfSigned ? <p className="nginx-hint">证书 自签</p> : null}
+          {auto && report && !report.selfSigned && report.notAfter ? (
+            <p className="nginx-hint">
+              证书 {report.issuer ? `${report.issuer} ` : ""}
+              {report.notAfter.slice(0, 10)} 到期
+            </p>
           ) : null}
         </>
       ) : null}

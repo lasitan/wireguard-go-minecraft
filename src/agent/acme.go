@@ -146,6 +146,19 @@ func (a *acmeIssuer) ensure(reqs []core.NginxAcmeRequest, acmeOn bool) ([]core.N
 func (a *acmeIssuer) fillPEMs(r core.NginxCertReport, certPath, keyPath string) core.NginxCertReport {
 	if b, err := os.ReadFile(certPath); err == nil {
 		r.CertPEM = string(b)
+		// The panel has to tell a CA-signed certificate from the self-signed
+		// placeholder, so read both facts out of the file it is reporting. Expiry
+		// is left empty for a placeholder: its seven days say nothing about the
+		// site's real lifetime.
+		if v, ok := parseCertView(b); ok {
+			r.SelfSigned = v.SelfSigned
+			if v.SelfSigned {
+				r.NotAfter = time.Time{}
+			} else {
+				r.Issuer = v.Issuer
+				r.NotAfter = v.NotAfter
+			}
+		}
 	}
 	if b, err := os.ReadFile(keyPath); err == nil {
 		r.KeyPEM = string(b)
@@ -391,21 +404,55 @@ func readCertNotAfter(path string) (time.Time, bool) {
 	if err != nil {
 		return time.Time{}, false
 	}
-	block, _ := pem.Decode(b)
-	if block == nil {
+	v, ok := parseCertView(b)
+	if !ok || v.SelfSigned || time.Now().After(v.NotAfter) {
+		if ok {
+			return v.NotAfter, false
+		}
 		return time.Time{}, false
+	}
+	return v.NotAfter, true
+}
+
+// certView is what the panel needs to know about the file on disk: when it
+// expires, which CA signed it, and whether it is the self-signed placeholder the
+// card wrote itself.
+type certView struct {
+	NotAfter   time.Time
+	Issuer     string
+	SelfSigned bool
+}
+
+// parseCertView reads the leaf of a PEM bundle. A file that is not a parseable
+// certificate reports nothing, so a half-written file never claims to be trusted.
+func parseCertView(pemBytes []byte) (certView, bool) {
+	block, _ := pem.Decode(pemBytes)
+	if block == nil {
+		return certView{}, false
 	}
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return time.Time{}, false
+		return certView{}, false
 	}
-	if cert.Issuer.String() == cert.Subject.String() {
-		return cert.NotAfter, false
+	v := certView{NotAfter: cert.NotAfter, SelfSigned: cert.Issuer.String() == cert.Subject.String()}
+	if !v.SelfSigned {
+		v.Issuer = certIssuerName(cert)
 	}
-	if time.Now().After(cert.NotAfter) {
-		return cert.NotAfter, false
+	return v, true
+}
+
+// certIssuerName prefers the CA's organisation ("Let's Encrypt"), the name
+// operators recognise, and falls back to its common name for a CA that omits it.
+// A CA name that still comes out empty is reported as its raw issuer string so the
+// panel never shows a trusted certificate without saying who signed it.
+func certIssuerName(cert *x509.Certificate) string {
+	if org := cert.Issuer.Organization; len(org) > 0 && strings.TrimSpace(org[0]) != "" {
+		return strings.TrimSpace(org[0])
 	}
-	return cert.NotAfter, true
+	if cn := strings.TrimSpace(cert.Issuer.CommonName); cn != "" {
+		return cn
+	}
+	return cert.Issuer.String()
 }
 
 // copyAcmeCerts carries already-issued certificates into a freshly built tree,

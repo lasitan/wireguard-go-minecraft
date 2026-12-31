@@ -148,7 +148,7 @@ func ConfigLoop(
 	if err := elevateOnStart(); errors.Is(err, errReexecStarted) {
 		os.Exit(0)
 	}
-	ap := newApplier(dev, logger, iface, fwdPtr, fwdMu, boot.MasterURL, boot.Key)
+	ap := newApplier(dev, logger, iface, fwdPtr, fwdMu, boot.MasterURL, func() string { return boot.Key })
 	counter := ipcounter.NewIPCounter()
 	dev.SetTrafficCounter(counter)
 	defer dev.SetTrafficCounter(nil)
