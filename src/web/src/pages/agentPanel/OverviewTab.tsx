@@ -192,7 +192,7 @@ function AgentVersionRow({ nodeId, stats }: { nodeId: string; stats: NodeStats |
       <span className="ov-label">版本</span>
       <div>
         <div className="ov-inline">
-          <b className={connected ? "" : "muted"}>{ver ? `v${ver}` : connected ? "旧版本" : "—"}</b>
+          <b className={connected ? "" : "muted"}>{ver ? `v${ver}` : connected ? "未上报" : "—"}</b>
           <span className={`ver-tag${outdated ? " show" : ""}`}>可升级{latest ? ` → v${latest}` : ""}</span>
           {(outdated && stats?.link === "grpc") || isUpgrading(nodeId) ? (
             <UpgradeButton

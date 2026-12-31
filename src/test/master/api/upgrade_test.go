@@ -291,6 +291,32 @@ func TestUpgradeAckFailureReported(t *testing.T) {
 	}
 }
 
+// An agent that reports no semver version still has to be asked: hand-built
+// binaries send a non-semver tag ("dev"), which the Master stores as empty, yet
+// they do handle TypeUpdate. Only the ack decides whether it can upgrade.
+func TestUpgradeUnknownVersionStillAsked(t *testing.T) {
+	update.SetCurrent("2.0.2")
+	defer update.SetCurrent("")
+	s, c := newAPIFixture(t)
+	releaseFixture(t, s, "2.0.3")
+
+	a1, _ := s.Store().Enroll("a1", core.RoleClient, "", 0)
+	cmds := fakeAgent(t, c.base, a1.Token, "dev", true)
+
+	var resp upgradeReply
+	if code := c.do(http.MethodPost, "/api/version/upgrade", map[string]any{"nodeIds": []string{a1.ID}}, &resp); code != 200 {
+		t.Fatalf("status %d", code)
+	}
+	select {
+	case <-cmds:
+	case <-time.After(10 * time.Second):
+		t.Fatal("agent with unknown version was never asked to update")
+	}
+	if len(resp.Agents) != 1 || !resp.Agents[0].OK {
+		t.Fatalf("agents %+v", resp.Agents)
+	}
+}
+
 // The browser must learn about an upgrade from the socket, not by polling.
 func TestUpgradePushedOverUISocket(t *testing.T) {
 	update.SetCurrent("2.0.2")

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"golang.zx2c4.com/wireguard/src/core/wire"
-	"golang.zx2c4.com/wireguard/src/master/hub"
 	"golang.zx2c4.com/wireguard/src/update"
 )
 
@@ -227,12 +226,10 @@ func (s *Server) upgradeAgents(ids []string, force bool, rel *update.Release, pk
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			if ver, online := s.hub.AgentVersion(id); online && ver == "" {
-				msg := hub.ErrUpdateNoAck.Error()
-				out[i] = upgradeResult{NodeID: id, Name: name, Message: msg}
-				s.upgrades.fail(id, msg)
-				return
-			}
+			// No version check here: an agent that reports no semver may still
+			// handle the update frame (a hand-built binary reports none at all),
+			// and the ack is the only honest capability signal. Let the request
+			// go out and report the real timeout instead of refusing up front.
 			ack, err := s.hub.RequestUpdate(id, cmd)
 			res := upgradeResult{NodeID: id, Name: name, OK: err == nil && ack.OK, Message: ack.Message}
 			if err != nil {

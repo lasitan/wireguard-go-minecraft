@@ -96,7 +96,7 @@ func TestNginxAutoTLSRendersAcmeRequest(t *testing.T) {
 func TestUpsertACMECertDedupesRenewal(t *testing.T) {
 	st := openTestStore(t)
 	id := st.Snapshot().Nodes[0].ID
-	certPEM, keyPEM := selfSigned(t, "a.example.com", time.Now().Add(90*24*time.Hour))
+	certPEM, keyPEM := caSigned(t, "a.example.com", time.Now().Add(90*24*time.Hour))
 	rep := core.NginxCertReport{Domains: []string{"a.example.com", "www.a.example.com"}, CertPEM: certPEM, KeyPEM: keyPEM}
 	if err := st.UpsertACMECert(id, rep); err != nil {
 		t.Fatal(err)
@@ -109,8 +109,19 @@ func TestUpsertACMECertDedupesRenewal(t *testing.T) {
 		t.Fatalf("library after first report: %+v", certs)
 	}
 
+	// A self-signed placeholder only covers the card that wrote it, so it must
+	// stay out of the library: the panel shows it on the card, not as a cert an
+	// operator can hand to another site.
+	phCert, phKey := selfSigned(t, "b.example.com", time.Now().Add(90*24*time.Hour))
+	if err := st.UpsertACMECert(id, core.NginxCertReport{Domains: []string{"b.example.com"}, CertPEM: phCert, KeyPEM: phKey}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.NginxCerts(); len(got) != 1 {
+		t.Fatalf("self-signed placeholder entered the library: %+v", got)
+	}
+
 	// Renewal: same domain, later expiry, must update the same row.
-	cert2, key2 := selfSigned(t, "a.example.com", time.Now().Add(120*24*time.Hour))
+	cert2, key2 := caSigned(t, "a.example.com", time.Now().Add(120*24*time.Hour))
 	rep2 := core.NginxCertReport{Domains: rep.Domains, CertPEM: cert2, KeyPEM: key2}
 	if err := st.UpsertACMECert(id, rep2); err != nil {
 		t.Fatal(err)
@@ -157,6 +168,57 @@ func selfSigned(t *testing.T, domain string, notAfter time.Time) (string, string
 		NotAfter:     notAfter,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
+		string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))
+}
+
+// caSigned signs the leaf with a throwaway CA, which is what the library is for:
+// only a CA-issued pair is worth handing to another site.
+func caSigned(t *testing.T, domain string, notAfter time.Time) (string, string) {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caSerial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
+	caTmpl := &x509.Certificate{
+		SerialNumber:          caSerial,
+		Subject:               pkix.Name{CommonName: "test CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(365 * 24 * time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
+	tmpl := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: domain},
+		DNSNames:     []string{domain},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     notAfter,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &key.PublicKey, caKey)
 	if err != nil {
 		t.Fatal(err)
 	}

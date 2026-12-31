@@ -11,8 +11,10 @@ const hubUpdateAckTimeout = 15 * time.Second
 
 var (
 	ErrAgentOffline = errors.New("agent 不在线")
-	// Agents built before remote update ignore TypeUpdate and never ack.
-	ErrUpdateNoAck = errors.New("agent 未响应（版本过旧不支持远程升级，请在该机器上手动执行升级命令）")
+	// Agents built before remote update ignore TypeUpdate and never ack. The
+	// version is not part of the verdict: a hand-built binary reports none yet
+	// acks normally, so only the timeout counts.
+	ErrUpdateNoAck = errors.New("agent 未响应升级请求，请在该机器上手动升级")
 )
 
 // RequestUpdate asks a connected agent to start its self-updater and waits
